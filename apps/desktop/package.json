@@ -7,18 +7,20 @@
   "main": "dist/electron/main.js",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "tsc -p tsconfig.electron.json && vite build --outDir dist/ui",
+    "build": "tsc -p tsconfig.electron.json && vite build --outDir dist/ui && node scripts/build-avatar.mjs",
     "test": "tsc -p tsconfig.electron.json && node --test tests/*.test.mjs",
     "start": "electron ."
   },
   "dependencies": {
     "react": "19.2.9",
-    "react-dom": "19.2.9"
+    "react-dom": "19.2.9",
+    "three": "0.187.0"
   },
   "devDependencies": {
     "@types/node": "24.19.2",
     "@types/react": "19.2.18",
     "@types/react-dom": "19.2.7",
+    "@types/three": "0.187.0",
     "electron": "45.4.1",
     "typescript": "6.0.3",
     "vite": "8.3.8"

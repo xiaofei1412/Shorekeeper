@@ -12,7 +12,7 @@ export function workbenchAsset(raw: string) {
   const url = new URL(raw)
   if (url.protocol !== 'workbench:' || url.host !== 'local' ||
       url.username || url.password || url.search || url.hash) return null
-  if (url.pathname === '/index.html') return 'index.html'
+  if (url.pathname === '/index.html' || url.pathname === '/assets/avatar-preview.glb') return url.pathname.slice(1)
   if (/^\/assets\/[\w-]+\.(?:js|css)$/.test(url.pathname)) return url.pathname.slice(1)
   return null
 }

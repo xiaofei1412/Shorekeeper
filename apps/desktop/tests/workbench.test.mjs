@@ -76,7 +76,10 @@ test('IPC accepts only the designated top frame and exact app page', () => {
   assert.equal(isWorkbenchSender({ sender: windowContents, senderFrame: frame }, windowContents), false)
   assert.equal(workbenchAsset(pageUrl), 'index.html')
   assert.equal(workbenchAsset('workbench://local/assets/index-abc.js'), 'assets/index-abc.js')
+  assert.equal(workbenchAsset('workbench://local/assets/avatar-preview.glb'), 'assets/avatar-preview.glb')
   for (const url of [
+    'workbench://local/assets/avatar-preview.glb?x', 'workbench://local/assets/other.glb',
+    'workbench://local/assets/nested/avatar-preview.glb', 'https://local/assets/avatar-preview.glb',
     'workbench://remote/index.html', 'workbench://local/index.html?x',
     'workbench://local/assets/%2fsecret.js', 'workbench://local/assets/%2e%2e/secret.js',
     'workbench://local/assets/nested/private.js', 'file:///session.token',

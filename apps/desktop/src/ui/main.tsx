@@ -4,6 +4,7 @@ import {
   componentNames, maxSpeechCharacters, speechLength, speechText,
   type Component, type ComponentState, type RuntimeStatus, type Speech, type Workbench,
 } from '../shared.js'
+import { AvatarPreview } from './avatar-preview.js'
 import './style.css'
 
 declare global {
@@ -71,7 +72,7 @@ function StatusPanel({ status }: { status?: RuntimeStatus }) {
   )
 }
 
-function Playback({ data }: { data: AudioData }) {
+function Playback({ data, onSpeaking }: { data: AudioData; onSpeaking: (speaking: boolean) => void }) {
   const [url, setUrl] = useState('')
   const [playback, setPlayback] = useState('正在加载播放器')
   useEffect(() => {
@@ -92,10 +93,15 @@ function Playback({ data }: { data: AudioData }) {
       src={url}
       aria-label="生成的语音"
       onLoadedData={() => setPlayback('待播放')}
-      onPlaying={() => setPlayback('播放中')}
-      onPause={event => { if (!event.currentTarget.ended) setPlayback('播放已暂停') }}
-      onEnded={() => setPlayback('播放已结束')}
-      onError={() => setPlayback('播放器无法加载音频')}
+      onPlaying={() => { onSpeaking(true); setPlayback('播放中') }}
+      onPause={event => {
+        onSpeaking(false)
+        if (!event.currentTarget.ended) setPlayback('播放已暂停')
+      }}
+      onEnded={() => { onSpeaking(false); setPlayback('播放已结束') }}
+      onError={() => { onSpeaking(false); setPlayback('播放器无法加载音频') }}
+      onWaiting={() => { onSpeaking(false); setPlayback('正在缓冲') }}
+      onEmptied={() => onSpeaking(false)}
     />}
     <p className="subtext" role="status">{data.duration.toFixed(2)} 秒 · {playback}</p>
   </>
@@ -109,6 +115,7 @@ function App() {
   const [busy, setBusy] = useState(false)
   const [saving, setSaving] = useState(false)
   const [audio, setAudio] = useState<AudioData>()
+  const [speaking, setSpeaking] = useState(false)
   const [saveMessage, setSaveMessage] = useState('')
   const count = speechLength(speechText(input))
   const tooLong = count > maxSpeechCharacters
@@ -120,6 +127,7 @@ function App() {
     setBusy(true)
     setFailed(false)
     setAudio(undefined)
+    setSpeaking(false)
     setSaveMessage('')
     setMessage('正在生成语音…')
     try {
@@ -196,11 +204,12 @@ function App() {
               </button>
             </div>
             {audio
-              ? <Playback key={audio.assetId} data={audio} />
+              ? <Playback key={audio.assetId} data={audio} onSpeaking={setSpeaking} />
               : <p className="empty">暂无可播放音频</p>}
             {saveMessage && <p role="status" className="subtext">{saveMessage}</p>}
           </section>
         </div>
+        <AvatarPreview speaking={speaking} />
         <StatusPanel status={status} />
       </div>
     </main>
