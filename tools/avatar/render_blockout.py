@@ -101,7 +101,7 @@ def make_lights(scene, disposable, target, toward, across):
         at_subject(obj, target)
 
 
-def render_evidence(output_path: Path, view: str) -> dict:
+def render_evidence(output_path: Path, view: str, saved_frame: dict | None = None) -> dict:
     """Capture the current scene's current pose in a fixed review view."""
     output_path = Path(output_path).resolve()
     if output_path.exists():
@@ -110,7 +110,13 @@ def render_evidence(output_path: Path, view: str) -> dict:
         raise NotADirectoryError(output_path.parent)
 
     source = bpy.context.scene
-    target, direction, scale, resolution = framing(source, view)
+    if saved_frame is None:
+        target, direction, scale, resolution = framing(source, view)
+    else:
+        target = Vector(saved_frame["target_m"])
+        direction = Vector(saved_frame["toward_camera"])
+        scale = saved_frame["ortho_scale_m"]
+        resolution = saved_frame["pixels"]
     toward = Vector((direction.x, direction.y, 0)).normalized()
     across = toward.cross(UP).normalized()
     studio = bpy.data.scenes.new("M13A Studio")
@@ -167,6 +173,9 @@ def main():
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--report-dir", required=True, type=Path)
+    parser.add_argument(
+        "--framing-from", type=Path, help="Replay the camera settings in an existing renders.json"
+    )
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else [])
     views = (*FULL_VIEWS, *DETAIL_VIEWS)
     paths = {view: args.output_dir / f"{view}.png" for view in views}
@@ -177,15 +186,26 @@ def main():
         if not path.parent.is_dir():
             raise NotADirectoryError(path.parent)
 
+    saved_frames = {}
+    provenance = {}
+    if args.framing_from:
+        raw_frames = args.framing_from.read_bytes()
+        frames = json.loads(raw_frames)["renders"]
+        saved_frames = {frame["view"]: frame for frame in frames}
+        if len(frames) != len(views) or set(saved_frames) != set(views):
+            raise ValueError("--framing-from must contain exactly one frame for each review view")
+        provenance["framing_source_sha256"] = hashlib.sha256(raw_frames).hexdigest()
+
     bpy.ops.wm.open_mainfile(filepath=str(args.source.resolve()))
     bpy.context.scene.frame_set(1)
-    renders = [render_evidence(path, view) for view, path in paths.items()]
+    renders = [render_evidence(path, view, saved_frames.get(view)) for view, path in paths.items()]
     with report_path.open("x", encoding="utf-8") as report:
         json.dump(
             {
                 "blender": bpy.app.version_string,
                 "source": args.source.name,
                 "frame": bpy.context.scene.frame_current,
+                **provenance,
                 "renders": renders,
             },
             report,
