@@ -19,7 +19,10 @@ FULL_VIEWS = {
 DETAIL_VIEWS = {
     "face": ((0, -0.10, 1.615), (0, -1, 0), 0.24),
     "hand": ((0.407, -0.023, 0.945), (-0.65, -1, 0.12), 0.23),
+    "portrait": ((0, -0.01, 1.53), (-0.74, -1, 0.10), 0.52),
 }
+TORSO_VIEWS = {"torso-front": FULL_VIEWS["front"], "torso-side": FULL_VIEWS["side"]}
+DEFAULT_VIEWS = (*FULL_VIEWS, "face", "hand")
 UP = Vector((0, 0, 1))
 
 
@@ -27,6 +30,14 @@ def framing(scene, view):
     if view in DETAIL_VIEWS:
         target, direction, scale = DETAIL_VIEWS[view]
         return Vector(target), Vector(direction).normalized(), scale, (960, 960)
+
+    if view in TORSO_VIEWS:
+        torso = scene.objects["Torso_Base"]
+        points = [torso.matrix_world @ Vector(point) for point in torso.bound_box]
+        bottom = min(point.z for point in points)
+        top = max(point.z for point in points)
+        target = Vector((0, 0, (bottom + top) / 2))
+        return target, Vector(TORSO_VIEWS[view]), 1.18 * (top - bottom), (960, 960)
 
     vertices = [
         obj.matrix_world @ Vector(point)
@@ -73,7 +84,7 @@ def make_sweep(scene, disposable, target, toward, across):
         (2 * i + 1, 2 * i, 2 * i + 2, 2 * i + 3) for i in range(len(sweep) - 1)
     ]
     mesh = bpy.data.meshes.new("Backdrop")
-    make_object(scene, disposable, "Backdrop", mesh, (0, 0, 0))
+    backdrop = make_object(scene, disposable, "Backdrop", mesh, (0, 0, 0))
     mesh.from_pydata(vertices, [], faces)
     for face in mesh.polygons:
         face.use_smooth = True
@@ -84,6 +95,7 @@ def make_sweep(scene, disposable, target, toward, across):
     shader.inputs["Base Color"].default_value = (0.092, 0.138, 0.185, 1.0)
     shader.inputs["Roughness"].default_value = 0.85
     mesh.materials.append(material)
+    return backdrop
 
 
 def make_lights(scene, disposable, target, toward, across):
@@ -101,7 +113,9 @@ def make_lights(scene, disposable, target, toward, across):
         at_subject(obj, target)
 
 
-def render_evidence(output_path: Path, view: str, saved_frame: dict | None = None) -> dict:
+def render_evidence(
+    output_path: Path, view: str, saved_frame: dict | None = None, *, transparent: bool = False
+) -> dict:
     """Capture the current scene's current pose in a fixed review view."""
     output_path = Path(output_path).resolve()
     if output_path.exists():
@@ -122,7 +136,8 @@ def render_evidence(output_path: Path, view: str, saved_frame: dict | None = Non
     studio = bpy.data.scenes.new("M13A Studio")
     disposable = [studio]
     try:
-        for obj in source.objects:
+        objects = (source.objects["Torso_Base"],) if view in TORSO_VIEWS else source.objects
+        for obj in objects:
             if obj.type in {"MESH", "ARMATURE", "EMPTY"}:
                 studio.collection.objects.link(obj)
 
@@ -132,7 +147,7 @@ def render_evidence(output_path: Path, view: str, saved_frame: dict | None = Non
         ambient.inputs["Color"].default_value = (0.35, 0.42, 0.52, 1.0)
         ambient.inputs["Strength"].default_value = 0.26
         studio.world = world
-        make_sweep(studio, disposable, target, toward, across)
+        backdrop = make_sweep(studio, disposable, target, toward, across)
         make_lights(studio, disposable, target, toward, across)
 
         lens = bpy.data.cameras.new("Orthographic review")
@@ -151,6 +166,10 @@ def render_evidence(output_path: Path, view: str, saved_frame: dict | None = Non
         studio.render.fps = source.render.fps
         studio.render.fps_base = source.render.fps_base
         studio.render.image_settings.file_format = "PNG"
+        if transparent:
+            backdrop.visible_camera = False
+            studio.render.film_transparent = True
+            studio.render.image_settings.color_mode = "RGBA"
         studio.render.filepath = str(output_path)
         studio.frame_set(source.frame_current, subframe=source.frame_subframe)
         bpy.ops.render.render(write_still=True, scene=studio.name)
@@ -174,10 +193,17 @@ def main():
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--report-dir", required=True, type=Path)
     parser.add_argument(
-        "--framing-from", type=Path, help="Replay the camera settings in an existing renders.json"
+        "--framing-from", type=Path,
+        help="Replay cameras from an existing renders.json, with the portrait preset if missing",
     )
+    parser.add_argument("--transparent", action="store_true", help="Preserve the subject's alpha mask")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--views", nargs="+", choices=(*FULL_VIEWS, *DETAIL_VIEWS))
+    selection.add_argument("--torso-only", action="store_true", help="Render front and side of Torso_Base")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else [])
-    views = (*FULL_VIEWS, *DETAIL_VIEWS)
+    views = tuple(TORSO_VIEWS) if args.torso_only else tuple(args.views or DEFAULT_VIEWS)
+    if len(set(views)) != len(views):
+        parser.error("each view can only be requested once")
     paths = {view: args.output_dir / f"{view}.png" for view in views}
     report_path = args.report_dir / "renders.json"
     for path in (*paths.values(), report_path):
@@ -192,19 +218,24 @@ def main():
         raw_frames = args.framing_from.read_bytes()
         frames = json.loads(raw_frames)["renders"]
         saved_frames = {frame["view"]: frame for frame in frames}
-        if len(frames) != len(views) or set(saved_frames) != set(views):
-            raise ValueError("--framing-from must contain exactly one frame for each review view")
+        missing = set(views) - set(saved_frames) - {"portrait"}
+        if len(saved_frames) != len(frames) or missing:
+            parser.error("framing file has duplicate or missing frames for the selected views")
         provenance["framing_source_sha256"] = hashlib.sha256(raw_frames).hexdigest()
 
     bpy.ops.wm.open_mainfile(filepath=str(args.source.resolve()))
     bpy.context.scene.frame_set(1)
-    renders = [render_evidence(path, view, saved_frames.get(view)) for view, path in paths.items()]
+    renders = [
+        render_evidence(path, view, saved_frames.get(view), transparent=args.transparent)
+        for view, path in paths.items()
+    ]
     with report_path.open("x", encoding="utf-8") as report:
         json.dump(
             {
                 "blender": bpy.app.version_string,
                 "source": args.source.name,
                 "frame": bpy.context.scene.frame_current,
+                "transparent_background": args.transparent,
                 **provenance,
                 "renders": renders,
             },
