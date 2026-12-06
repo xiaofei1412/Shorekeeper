@@ -1,0 +1,35 @@
+# M00 experimental Windows settings. The task card records validation status.
+# Replace local paths on this machine. The runner creates a private per-run key.
+[paths]
+server = "<local>/envs/m00/b12977-cuda-13.5/llama-server.exe"
+model_dir = "<local>/models/qwen4-35b-a3b"
+report_dir = "<local>/reports/M00"
+
+[engine]
+host = "127.0.0.1"
+slots = 1
+gpu_layers = "all"
+cpu_moe_layers = 28
+batch = 512
+microbatch = 512
+kv = "f16"
+lazy = true
+mtp = false
+mmproj_on_gpu = true
+context_shift = false
+prompt_cache_mib = 0
+
+[smoke]
+context_tokens = 8192
+generation_limit_tokens = 1024
+safety_margin_tokens = 512
+
+[daily]
+context_tokens = 16384
+generation_limit_tokens = 1024
+safety_margin_tokens = 512
+
+[long]
+context_tokens = 32768
+generation_limit_tokens = 2048
+safety_margin_tokens = 512

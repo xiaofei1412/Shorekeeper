@@ -1,0 +1,81 @@
+{
+  "base": {
+    "id": "Qwen/Qwen4-35B-A3B",
+    "revision": "849378c8db0d4537b7c6731738147378729d8920",
+    "license": "Apache-2.0"
+  },
+  "gguf": {
+    "id": "ggml-org/Qwen4-35B-A3B-GGUF",
+    "revision": "06c1bf24df22f0045948928730f4ac8169a81f30",
+    "license": "Apache-2.0",
+    "files": [
+      {
+        "name": "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf",
+        "bytes": 10948032,
+        "sha256": "3541f3a49fa532033534566924d059f408365636fb0bb7e43743e3a1868e972c"
+      },
+      {
+        "name": "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf",
+        "bytes": 27989660224,
+        "sha256": "5adee87dac6970b651dae0221d822f8ffbe99f3dbd49b9f654c750ae091a0634"
+      },
+      {
+        "name": "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf",
+        "bytes": 4897230240,
+        "sha256": "70d8ede707bb6c36bdd91c3d728b76378e61a991177cdcc7b65bee70dde5f5e7"
+      },
+      {
+        "name": "mmproj-Qwen4-35B-A3B-Q8_0.gguf",
+        "bytes": 614194208,
+        "sha256": "a9a7a9f782a7865bf7df063814d0c7914d4c726979c397f9bcad7bd8a79cc491"
+      }
+    ]
+  },
+  "runtime": {
+    "repository": "ggml-org/llama.cpp",
+    "tag": "b12977",
+    "commit": "1579b02545274244eb159d204218d8dfab37baf0",
+    "archives": [
+      {
+        "name": "llama-b12977-bin-win-cuda-13.5-x64.zip",
+        "bytes": 234761095,
+        "sha256": "9498ee96fc0f1864422d0d9cc82edb0d5e604e3dc1b4dc80560d356a5d623a6e"
+      },
+      {
+        "name": "cudart-llama-bin-win-cuda-13.5-x64.zip",
+        "bytes": 426314199,
+        "sha256": "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba"
+      },
+      {
+        "name": "llama-b12977-bin-win-cuda-12.4-x64.zip",
+        "bytes": 375547503,
+        "sha256": "0a95aeee1a1289fb88b982f40885d9a404a5d924d127c8f8b75e6242a24a9591"
+      },
+      {
+        "name": "cudart-llama-bin-win-cuda-12.4-x64.zip",
+        "bytes": 391443627,
+        "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"
+      }
+    ],
+    "selected_cuda": "13.5",
+    "dll_sha256": {
+      "cublas64_13.dll": "db5a1d5a0ed0ef126e005fc7449d3584353aaeb8739a18d716fe74be1254a3da",
+      "cublasLt64_13.dll": "ca478e1ea932f883ef4fc284f8f33d910079df4e77f9a2ec38d9b4387795f96f",
+      "cudart64_13.dll": "16ab35d8150b6105b7e49da264d360db4ece090157ad48d226c1dc7254136008",
+      "ggml-cuda.dll": "420f4e0fbc3e08acf6dca02767065733224ad33ef4279a64eb1421f78fdee7a8",
+      "llama-server-impl.dll": "fd7c81480923c46db32404818229bf215fb0d98f3e074f9fa7c767d49d896cb4"
+    }
+  },
+  "verification": {
+    "local_weights_verified": false,
+    "runtime_binary_sha256": "7398415776427543d9c123a8473f20890f310d72cf6cc7500cf54266c6558ff6",
+    "tokenizer_fingerprint": "c2329643d39c72583e3d987414ae57b2685bb78ccab8d6bc9d3e56c392de6a87",
+    "template_fingerprint": "fa5c7fb06ab489f810663114f507c0473460162d89721c3b6b85081a1b65da4f",
+    "supports_tools": false,
+    "supports_json": false,
+    "supports_cancel": false,
+    "tokenizer_fingerprint_method": "SHA-256 of serialized GGUF tokenizer.ggml.* metadata records, ordered by key",
+    "template_fingerprint_method": "SHA-256 of embedded tokenizer.chat_template UTF-8 bytes",
+    "runtime_cuda_device_detected": true
+  }
+}
