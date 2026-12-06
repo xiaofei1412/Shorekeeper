@@ -14,7 +14,7 @@ while (Get-Process -Id $ModelPid -ErrorAction SilentlyContinue) {
         $model = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process -Filter "IDProcess=$ModelPid"
         $gpu = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory
         $processGpu = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory -Filter "Name LIKE 'pid_$($ModelPid)_%'"
-        $nvidia = & nvidia-smi.exe --query-gpu=memory.used,memory.free,utilization.gpu,temperature.gpu,clocks.current.graphics,pstate --format=csv,noheader,nounits
+        $nvidia = & nvidia-smi.exe --query-gpu=memory.used,memory.free,utilization.gpu,temperature.gpu,clocks.current.graphics,pstate,clocks_event_reasons.hw_thermal_slowdown,clocks_event_reasons.sw_thermal_slowdown,power.draw --format=csv,noheader,nounits
         $power = Get-CimInstance Win32_PerfFormattedData_PerfOS_PagingFile -Filter "Name='_Total'"
         $record = [ordered]@{
             utc = $timestamp

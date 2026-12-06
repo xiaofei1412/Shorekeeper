@@ -91,6 +91,8 @@ def speak(port, key, folder: Path, label: str):
     started = utc()
     target = folder / f"{label}.wav"
     ready = None
+    ready_utc = None
+    playback_ended_utc = None
     asset = None
     with (folder / f"{label}-speech.log").open("w", encoding="utf-8") as log:
         with subprocess.Popen(
@@ -104,13 +106,18 @@ def speak(port, key, folder: Path, label: str):
                 log.write(line)
                 if "audio_asset_id=" in line:
                     ready = monotonic() - began
+                    ready_utc = utc()
                     asset = line.split("audio_asset_id=", 1)[1].split()[0]
+                elif line.strip() == "播放调用结束。":
+                    playback_ended_utc = utc()
             code = process.wait()
     record = {"scenario": label, "type": "tts", "submitted_utc": started, "ended_utc": utc(),
               "request_to_validated_wav_s": ready, "audio_asset_id": asset,
+              "wav_validated_utc": ready_utc, "playback_call_ended_utc": playback_ended_utc,
               "request_download_play_s": monotonic() - began, "exit_code": code,
               "wav_bytes": target.stat().st_size if target.is_file() else 0,
-              "playback": "winsound completed" if not code else "not confirmed"}
+              "playback": "winsound completed" if code == 0 and playback_ended_utc
+              else "not confirmed"}
     append(folder / "overlap.jsonl", record)
     return record
 
@@ -155,14 +162,16 @@ def model_overlap(bench, private_root: Path, desktop: Path):
         voice_context = voice_service(private_root, folder, label) if use_voice else nullcontext(None)
         try:
             with voice_context as voice:
-                frames_context = (avatar(folder, private_root, desktop, label, 45, voice)
+                frames_context = (avatar(folder, private_root, desktop, label, 90, voice)
                                   if use_avatar else nullcontext())
                 with frames_context:
                     with ThreadPoolExecutor(max_workers=1) as pool:
                         playing = pool.submit(speak, *voice, folder, label) if voice else None
-                        bench.run(label, messages, reserve=256, cache=False, repeats="concurrency")
-                        if playing is not None:
-                            playing.result()
+                        for sample in range(5):
+                            bench.run(f"{label}-{sample + 1}", messages, reserve=256,
+                                      cache=False, repeats=label)
+                        if playing is not None and playing.result()["playback"] == "not confirmed":
+                            raise RuntimeError("TTS WAV playback did not complete")
         except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
             append(folder / "overlap.jsonl", {"scenario": label, "status": "failure",
                                              "detail": str(exc), "utc": utc()})

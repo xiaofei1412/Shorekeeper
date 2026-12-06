@@ -29,7 +29,12 @@
         "bytes": 614194208,
         "sha256": "a9a7a9f782a7865bf7df063814d0c7914d4c726979c397f9bcad7bd8a79cc491"
       }
-    ]
+    ],
+    "download_mirror": {
+      "id": "ggml-org/Qwen4-35B-A3B-GGUF",
+      "revision": "6f627dea4adf292e8d2d8cb7f21b6c3e8c9e535c",
+      "host": "www.modelscope.cn"
+    }
   },
   "runtime": {
     "repository": "ggml-org/llama.cpp",
@@ -67,15 +72,17 @@
     }
   },
   "verification": {
-    "local_weights_verified": false,
+    "local_weights_verified": true,
     "runtime_binary_sha256": "7398415776427543d9c123a8473f20890f310d72cf6cc7500cf54266c6558ff6",
     "tokenizer_fingerprint": "c2329643d39c72583e3d987414ae57b2685bb78ccab8d6bc9d3e56c392de6a87",
-    "template_fingerprint": "fa5c7fb06ab489f810663114f507c0473460162d89721c3b6b85081a1b65da4f",
-    "supports_tools": false,
-    "supports_json": false,
-    "supports_cancel": false,
+    "template_fingerprint": "32f281fe8dda4d01939d4e09d77804c507b5217f341525ec1b1e495638e9c64b",
+    "supports_tools": true,
+    "supports_json": true,
+    "supports_cancel": true,
     "tokenizer_fingerprint_method": "SHA-256 of serialized GGUF tokenizer.ggml.* metadata records, ordered by key",
-    "template_fingerprint_method": "SHA-256 of embedded tokenizer.chat_template UTF-8 bytes",
-    "runtime_cuda_device_detected": true
+    "template_fingerprint_method": "SHA-256 of UTF-8 /props.chat_template as rendered by b12977; matches embedded template without its final LF",
+    "runtime_cuda_device_detected": true,
+    "embedded_template_fingerprint": "fa5c7fb06ab489f810663114f507c0473460162d89721c3b6b85081a1b65da4f",
+    "feature_evidence": "8K CUDA smoke; 16K and 32K exact input counts, 5 image fixtures and 11 JSON/tool cases per window, 5 live cancellations and recoveries per window"
   }
 }

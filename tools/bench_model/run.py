@@ -35,9 +35,9 @@ def append(path: Path, content: dict) -> None:
         output.write(json.dumps(content, ensure_ascii=False) + "\n")
 
 
-def cmd_output(*args: str) -> str:
+def cmd_output(*args: str, encoding: str = "utf-8") -> str:
     return subprocess.run(args, check=True, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=15,
+                          encoding=encoding, errors="replace", timeout=15,
                           creationflags=WINDOWS_FLAGS).stdout.strip()
 
 
@@ -46,7 +46,8 @@ def power_status() -> dict:
     ps += " | ConvertTo-Json -Compress"
     return {
         "ram_kib": json.loads(cmd_output("powershell.exe", "-NoProfile", "-Command", ps)),
-        "power_scheme": cmd_output("powercfg.exe", "/getactivescheme"),
+        "power_scheme": cmd_output("powercfg.exe", "/getactivescheme",
+                                   encoding="mbcs" if os.name == "nt" else "utf-8"),
         "nvidia_csv": cmd_output(
             "nvidia-smi.exe", "--query-gpu=name,driver_version,memory.total,memory.free",
             "--format=csv,noheader,nounits",
@@ -114,7 +115,7 @@ class Bench:
     def run(self, name: str, messages: list[dict], *, reserve: int = 128,
             tools: list[dict] | None = None, response_format: dict | None = None,
             expected=None, cancel: bool = False, cache: bool = True,
-            repeats: str | None = None) -> dict:
+            repeats: str | None = None, expected_error: str | None = None) -> dict:
         profile = self.profile
         tools = tools or []
         started_utc = utc()
@@ -139,9 +140,12 @@ class Bench:
         start = monotonic()
         cancellation = None
         terminal = {}
+        generation_started_utc = None
         for event in self.client.generate(plan, response_format=response_format, cache_prompt=cache):
             kind = event["type"]
             sequence.append([event["seq"], kind])
+            if kind == "started":
+                generation_started_utc = utc()
             if first is None and kind == "text_delta":
                 first = monotonic() - start
                 if cancel:
@@ -158,10 +162,14 @@ class Bench:
             "input": asdict(measurement), "output_reserve": reserve, "cache_prompt": cache,
             "measurement_s": measured_s, "first_visible_s": first,
             "measurement_plus_generation_first_visible_s": measured_s + first if first is not None else None,
-            "request_duration_s": duration_s,
+            "request_duration_s": duration_s, "generation_started_utc": generation_started_utc,
+            "generation_ended_utc": utc() if generation_started_utc is not None else None,
             "events": sequence, "terminal": terminal, "group": repeats,
         }
         status = terminal.get("type") == "completed"
+        if expected_error is not None:
+            result["expected_error"] = expected_error
+            status = sequence == [[1, "failed"]] and terminal.get("code") == expected_error
         if cancel:
             idle = not self.client.slot()["is_processing"]
             result["cancellation"] = {**(cancellation or {}), "idle_after": idle}
@@ -221,12 +229,15 @@ def launch(args) -> None:
         "--model", str(args.model_dir / files[0]["name"]), "--mmproj",
         str(args.model_dir / files[3]["name"]), "--device", "CUDA0", "--parallel", "1",
         "--ctx-size", str(c), "--n-gpu-layers", "all", "--n-cpu-moe", str(args.cpu_moe),
-        "--lazy-mode", args.lazy, "--cache-type-k", "f16", "--cache-type-v", "f16",
+        "--load-mode", args.load_mode, "--lazy-mode", args.lazy, "--cache-type-k", "f16", "--cache-type-v", "f16",
         "--batch-size", str(args.batch), "--ubatch-size", str(args.batch), "--fit", "off",
         "--no-context-shift", "--spec-type", "none", "--cache-ram", "0",
-        "--image-max-tokens", "1024", "--jinja", "--reasoning-format", "deepseek",
+        "--ctx-checkpoints", str(args.checkpoints), "--image-max-tokens", "1024",
+        "--jinja", "--reasoning-format", "deepseek",
         "--no-reasoning-preserve",
     ]
+    if args.stage == "smoke" or args.load_mode == "none" and args.stage == "matrix":
+        command.extend(("--log-verbosity", "4"))
     if args.vision_cpu:
         command.append("--no-mmproj-offload")
     server_hash = digest(args.server)
@@ -238,11 +249,16 @@ def launch(args) -> None:
     preflight = power_status()
     profile = RuntimeProfile(
         f"m00-{c}", f"{lock['runtime']['tag']}-{server_hash[:12]}-{c}-{args.cpu_moe}"
-                    f"-{args.batch}-{args.lazy}-{'cpu' if args.vision_cpu else 'gpu'}",
+                    f"-{args.batch}-{args.load_mode}-{args.lazy}-cp{args.checkpoints}"
+                    f"-{'cpu' if args.vision_cpu else 'gpu'}",
         lock["base"]["id"], lock["base"]["revision"],
         tuple(item["sha256"] for item in files[:3]), files[3]["sha256"],
         lock["runtime"]["tag"], server_hash, lock["verification"]["tokenizer_fingerprint"],
         "", c, r, s,
+        supports_tools=lock["verification"]["supports_tools"],
+        supports_json=lock["verification"]["supports_json"],
+        supports_cancel=lock["verification"]["supports_cancel"],
+        resource_profile="voice-bench" if args.stage == "concurrent" else "text",
     )
     client = LlamaCpp(port, keyfile, profile)
     metadata = {"started_utc": utc(), "commit": cmd_output("git.exe", "rev-parse", "HEAD"),
@@ -272,7 +288,9 @@ def launch(args) -> None:
                     sleep(0.25)
             metadata["load_to_ready_s"] = monotonic() - start
             props = client.request("/props")
-            template_hash = hashlib.sha256(props["chat_template"].encode()).hexdigest()
+            template_bytes = props["chat_template"].encode("utf-8")
+            (args.report / "chat-template.jinja").write_bytes(template_bytes)
+            template_hash = hashlib.sha256(template_bytes).hexdigest()
             if template_hash != lock["verification"]["template_fingerprint"]:
                 raise RuntimeError(f"Actual runtime template differs from pinned hash: {template_hash}")
             client.profile = replace(profile, template_fingerprint=template_hash,
@@ -316,7 +334,9 @@ def main() -> None:
     parser.add_argument("--stage", choices=("smoke", "matrix", "soak", "concurrent"), required=True)
     parser.add_argument("--cpu-moe", type=int, default=28, choices=range(41))
     parser.add_argument("--batch", type=int, default=512)
+    parser.add_argument("--checkpoints", type=int, default=32, choices=range(33))
     parser.add_argument("--vision-cpu", action="store_true")
+    parser.add_argument("--load-mode", choices=("mmap", "none"), default="mmap")
     parser.add_argument("--lazy", choices=("on", "off"), default="on")
     parser.add_argument("--minutes", type=int, default=60)
     parser.add_argument("--private-root", type=Path)

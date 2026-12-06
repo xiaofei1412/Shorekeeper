@@ -68,7 +68,7 @@ def verify(path: Path, artifact: dict) -> None:
     print(f"verified {artifact['name']} {actual}", flush=True)
 
 
-def fetch(artifact: dict, base_url: str, destination: Path, workers: int) -> None:
+def fetch(artifact: dict, url_template: str, destination: Path, workers: int) -> None:
     target = destination / artifact["name"]
     if target.exists():
         verify(target, artifact)
@@ -77,9 +77,7 @@ def fetch(artifact: dict, base_url: str, destination: Path, workers: int) -> Non
     size = artifact["bytes"]
     staging = destination / (target.name + ".ranges")
     staging.mkdir(parents=True, exist_ok=True)
-    url = f"{base_url}/{target.name}"
-    if "huggingface.co" in base_url:
-        url += "?download=true"
+    url = url_template.format(name=target.name)
     chunks = list(range(0, size, CHUNK))
     assembled = staging / "assembled"
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -115,16 +113,24 @@ def main() -> None:
     parser.add_argument("destination", type=Path)
     parser.add_argument("--workers", type=int, default=12, choices=range(1, 33))
     parser.add_argument("--file", help="fetch only this pinned file")
+    parser.add_argument("--modelscope", action="store_true", help="use the SHA-matched ModelScope mirror")
     args = parser.parse_args()
+    if args.modelscope and args.kind != "weights":
+        parser.error("--modelscope applies only to model weights")
     lock = json.loads(LOCK.read_text(encoding="utf-8"))
     if args.kind == "weights":
         model = lock["gguf"]
         artifacts = model["files"]
-        url = f"https://huggingface.co/{model['id']}/resolve/{model['revision']}"
+        if args.modelscope:
+            mirror = model["download_mirror"]
+            url = (f"https://{mirror['host']}/api/v1/models/{mirror['id']}/repo"
+                   f"?Revision={mirror['revision']}&FilePath={{name}}")
+        else:
+            url = f"https://huggingface.co/{model['id']}/resolve/{model['revision']}/{{name}}?download=true"
     else:
         runtime = lock["runtime"]
         artifacts = [asset for asset in runtime["archives"] if args.kind in asset["name"]]
-        url = f"https://github.com/{runtime['repository']}/releases/download/{runtime['tag']}"
+        url = f"https://github.com/{runtime['repository']}/releases/download/{runtime['tag']}/{{name}}"
     if args.file:
         artifacts = [asset for asset in artifacts if asset["name"] == args.file]
         if not artifacts:

@@ -33,6 +33,7 @@ try {
         canvas: [canvas.width, canvas.height],
         visible: document.visibilityState === 'visible',
         durationMs: now - started,
+        firstFrameUtcMs: performance.timeOrigin + started,
       })
     }
     requestAnimationFrame(sample)

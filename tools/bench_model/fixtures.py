@@ -231,16 +231,20 @@ def boundaries(bench):
         append(bench.report / "checks.jsonl", {"scenario": "budget-exact", "status": "failure",
                                                "target": ceiling, "closest": exact})
 
-    oversized, _ = pack(bench, ceiling + 24, lambda size: warm_prompt(size, "overflow"))
-    overflow = bench.run("budget-too-large", oversized, reserve=r, expected=None)
-    excess_output = bench.run("budget-output-reservation", [user("Give one word.")], reserve=r + 1)
+    oversized, count = pack(bench, ceiling + 1, lambda size: warm_prompt(size, "overflow"))
+    if count != ceiling + 1:
+        raise RuntimeError(f"Cannot assemble the exact one-token over-budget fixture ({count})")
+    overflow = bench.run("budget-too-large", oversized, reserve=r, expected_error="CONTEXT_LIMIT")
+    excess_output = bench.run("budget-output-reservation", [user("Give one word.")],
+                              reserve=r + 1, expected_error="CONTEXT_LIMIT")
     long_tool = receipt(
         [TOOL_RULE, user("Look up lamp.")],
         {"id": "fixture-overlong", "type": "function",
          "function": {"name": "inventory_lookup", "arguments": '{"item":"lamp"}'}},
         {"result": " sample" * (ceiling + 128)},
     )
-    excess_tool = bench.run("budget-tool-result", long_tool, reserve=r, tools=[LOOKUP])
+    excess_tool = bench.run("budget-tool-result", long_tool, reserve=r, tools=[LOOKUP],
+                            expected_error="CONTEXT_LIMIT")
     for result in (overflow, excess_output, excess_tool):
         passed = result["events"] == [[1, "failed"]] and result["terminal"].get("code") == "CONTEXT_LIMIT"
         append(bench.report / "checks.jsonl", {"scenario": result["scenario"],
@@ -250,7 +254,8 @@ def boundaries(bench):
     image_text, before_photo = pack(bench, ceiling - 32,
                                     lambda size: warm_prompt(size, "image-overflow"))
     image_text[0]["content"] = [photo, {"type": "text", "text": image_text[0]["content"]}]
-    photo_overflow = bench.run("budget-image-with-text", image_text, reserve=r)
+    photo_overflow = bench.run("budget-image-with-text", image_text, reserve=r,
+                               expected_error="CONTEXT_LIMIT")
     image_held = (before_photo <= ceiling and photo_overflow.get("input", {}).get("input_token_bound", 0) > ceiling
                   and photo_overflow["events"] == [[1, "failed"]]
                   and photo_overflow["terminal"].get("code") == "CONTEXT_LIMIT")
@@ -299,12 +304,18 @@ def run_stage(bench, stage, minutes):
                                                        "status": "failure", "detail": str(exc)})
                 print(f"{group.__name__} failed: {exc}", flush=True)
     else:
-        until = monotonic() + minutes * 60
         root = images(bench)
+        started = monotonic()
+        until = started + minutes * 60
         index = 0
         while monotonic() < until:
             index += 1
-            if index % 5 == 0:
+            if index % 25 == 0:
+                bench.run(f"soak-cancel-{index}", warm_prompt(40, index), reserve=640, cache=False,
+                          cancel=True, repeats="soak-cancel")
+                bench.run(f"soak-recovery-{index}", [user(f"Repeat only this label: TIDE-{index}.")],
+                          expected=text_has(f"TIDE-{index}"), repeats="soak-recovery")
+            elif index % 5 == 0:
                 bench.run(f"soak-image-{index}", [image_message(root / "clock.png",
                     "Give the departure time.")], expected=text_has("07:35"), repeats="soak-image")
             elif index % 5 == 1:
@@ -314,3 +325,8 @@ def run_stage(bench, stage, minutes):
             else:
                 bench.run(f"soak-text-{index}", warm_prompt(1950, index), reserve=256, cache=False,
                           repeats="soak-text")
+        append(bench.report / "checks.jsonl", {
+            "scenario": "soak-duration", "status": "pass", "utc": utc(),
+            "duration_s": monotonic() - started, "required_s": minutes * 60,
+            "iterations": index,
+        })
