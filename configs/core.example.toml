@@ -1,0 +1,12 @@
+# Copy to a private local/ directory and pass --core-config <path>.
+# Relative paths are resolved from this TOML file.
+[dialogue]
+database = "dialogue.sqlite3"
+max_pending = 8
+max_pending_per_scope = 4
+
+# Omit this table to read the local history with inference disabled.
+# Launch the independent model as documented in the M00 task card.
+[inference]
+port = 18777
+token_file = "llama-server.token"
