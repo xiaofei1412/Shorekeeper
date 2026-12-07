@@ -84,12 +84,97 @@ class TestAdapter(unittest.TestCase):
             self.assertEqual(events[0]["code"], "CONFLICT")
         self.assertEqual(self.client.submitted, 0)
 
+    def test_runtime_profile_change_prevents_submission(self):
+        events = self.client.generate(self.plan())
+        self.assertEqual(next(events)["type"], "started")
+        self.client.profile = replace(self.client.profile, revision="rev2")
+        terminal, = list(events)
+        self.assertEqual((terminal["type"], terminal["code"]), ("failed", "CONFLICT"))
+        self.assertEqual(self.client.submitted, 0)
+
+    def test_started_uses_the_counted_nested_request(self):
+        image_url = (
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"
+            "CAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aEU8AAAAASUVORK5CYII="
+        )
+        text = {"type": "text", "text": "fixture"}
+        image = {"type": "image_url", "image_url": {"url": image_url}}
+        properties = {"item": {"type": "string"}}
+        tools = [{"type": "function", "function": {
+            "name": "lookup", "parameters": {"type": "object", "properties": properties},
+        }}]
+        schema = {"type": "object", "properties": {"answer": {"type": "string"}}}
+        response_format = {"type": "json_schema", "json_schema": {"schema": schema}}
+        plan = self.plan([{"role": "user", "content": [text, image]}], tools=tools)
+        counted = []
+        sent = []
+        original_request, original_stream = self.client.request, self.client._stream
+
+        def request(path, payload=None, *, timeout=None):
+            if path == "/slots":
+                tools[0]["function"]["name"] = "changed-during-slot-check"
+            if path == "/props":
+                return {"media_marker": "<__media_fixture__>"}
+            if path == "/apply-template":
+                return {"prompt": "fixture<__media_fixture__>"}
+            if path == "/tokenize":
+                return {"tokens": [1]}
+            if path.endswith("/input_tokens"):
+                counted.append(self.client._body(payload))
+            return original_request(path, payload, timeout=timeout)
+
+        def stream(job, payload):
+            sent.append(self.client._body(payload))
+            yield from original_stream(job, payload)
+
+        self.client.request = request
+        self.client._stream = stream
+        events = self.client.generate(plan, response_format=response_format)
+        self.assertEqual(next(events)["type"], "started")
+        text["text"] = "x" * 1000
+        image["image_url"]["url"] = "https://example.test/changed.png"
+        properties["item"]["type"] = "integer"
+        schema["properties"]["answer"]["type"] = "integer"
+        self.assertEqual(list(events)[-1]["type"], "completed")
+        self.assertEqual(sent, [counted[0]])
+        self.assertIn(b'"name": "lookup"', sent[0])
+        self.assertNotIn(b"changed.png", sent[0])
+
+    def test_counting_cannot_change_this_turns_budget(self):
+        for values, code in (
+            ({"message": "a" * 353, "bound": 353}, "CONTEXT_LIMIT"),
+            ({"message": "fixture", "bound": 1}, "CONFLICT"),
+        ):
+            with self.subTest(code=code):
+                plan = self.plan(prompt(values["message"]), bound=values["bound"])
+                original_request = self.client.request
+
+                def request(path, payload=None, *, timeout=None):
+                    result = original_request(path, payload, timeout=timeout)
+                    if path.endswith("/input_tokens"):
+                        plan.budget.update(C=4096, R=1, S=0, input_token_bound=4096)
+                        plan.runtime_profile_revision = "replacement"
+                    return result
+
+                self.client.request = request
+                try:
+                    events = list(self.client.generate(plan))
+                finally:
+                    self.client.request = original_request
+                self.assertEqual([(e["type"], e.get("code")) for e in events], [("failed", code)])
+        self.assertEqual(self.client.submitted, 0)
+
     def test_wrong_job_cancel_and_recovery(self):
-        stream = self.client.generate(self.plan(job_id="first"))
+        plan = self.plan(job_id="first")
+        stream = self.client.generate(plan)
         self.assertEqual(next(stream)["type"], "started")
-        self.assertEqual(next(stream)["type"], "text_delta")
+        plan.job_id = "replacement"
+        plan.scope_id = "replacement-scope"
+        delta = next(stream)
+        self.assertEqual((delta["type"], delta["job_id"], delta["scope_id"]),
+                         ("text_delta", "first", "scope"))
         self.assertEqual(list(self.client.generate(self.plan(job_id="busy")))[0]["code"], "BUSY")
-        self.assertFalse(self.client.cancel("another"))
+        self.assertFalse(self.client.cancel(plan.job_id))
         self.assertTrue(self.client.cancel("first"))
         self.assertTrue(self.client.cancel("first"))
         self.assertEqual(list(stream), [{"type": "cancelled", "job_id": "first", "seq": 3,

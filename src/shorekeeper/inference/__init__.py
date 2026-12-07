@@ -2,6 +2,7 @@
 
 import base64
 from collections.abc import Callable, Generator, Iterator, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, field
 import http.client
 import json
@@ -129,8 +130,11 @@ class LlamaCpp:
             connection.close()
 
     def slot(self, *, timeout: float | None = None) -> JSON:
+        return self._slot(self.profile.effective_context_tokens, timeout=timeout)
+
+    def _slot(self, context_tokens: int, *, timeout: float | None = None) -> JSON:
         slots = self.request("/slots", timeout=timeout)
-        if len(slots) != 1 or slots[0]["n_ctx"] != self.profile.effective_context_tokens:
+        if len(slots) != 1 or slots[0]["n_ctx"] != context_tokens:
             raise InferenceError("CONFLICT", "Runtime slot count or effective window changed")
         return slots[0]
 
@@ -151,7 +155,10 @@ class LlamaCpp:
                 raise InferenceError("INVALID_MEDIA", "PNG exceeds the pixel or byte limit")
 
     def _payload(self, messages: Sequence[JSON], tools: Sequence[JSON],
-                 media: Sequence[str] | None, options: JSON) -> tuple[JSON, int]:
+                 media: Sequence[str] | None, options: JSON,
+                 profile: RuntimeProfile) -> tuple[JSON, int]:
+        # Keep all nested request data private across runtime calls and stream yields.
+        messages, tools, options = deepcopy((list(messages), list(tools), options))
         serialized = json.dumps([messages, tools, options], ensure_ascii=False)
         if any(marker in serialized for marker in CONTROL_MARKERS):
             raise InferenceError("INVALID_INPUT", "Reserved model control marker in chat data")
@@ -167,18 +174,18 @@ class LlamaCpp:
                     raise InferenceError("INVALID_MEDIA", "Unsupported chat content part")
         if media is not None and list(media) != inline:
             raise InferenceError("INVALID_MEDIA", "Media must match inline chat parts in order")
-        self._image(inline, self.profile.media_limits)
+        self._image(inline, profile.media_limits)
         payload = {
             **options,
-            "messages": list(messages),
-            "reasoning_effort": "low" if self.profile.enable_thinking else "off",
-            "chat_template_kwargs": {"preserve_thinking": self.profile.preserve_thinking},
+            "messages": messages,
+            "reasoning_effort": "low" if profile.enable_thinking else "off",
+            "chat_template_kwargs": {"preserve_thinking": profile.preserve_thinking},
         }
         if tools:
-            payload["tools"] = list(tools)
+            payload["tools"] = tools
         return payload, len(inline)
 
-    def _measure(self, payload: JSON, image_count: int) -> ContextMeasurement:
+    def _measure(self, payload: JSON, image_count: int, profile: RuntimeProfile) -> ContextMeasurement:
         total = self.request(f"{CHAT}/input_tokens", payload)["input_tokens"]
         text = total
         if image_count:
@@ -194,18 +201,19 @@ class LlamaCpp:
             })["tokens"]) for piece in pieces if piece)
         media = total - text
         if (text < 0 or (image_count and media <= 0)
-                or media > self.profile.media_limits.max_visual_tokens):
+                or media > profile.media_limits.max_visual_tokens):
             raise InferenceError("INVALID_MEDIA", "Image exceeds runtime token budget")
         return ContextMeasurement(text, media, True, True, total, "exact_total",
-                                  self.profile.revision)
+                                  profile.revision)
 
     def measure_context(self, messages: Sequence[JSON], tools: Sequence[JSON] = (),
                         media: Sequence[str] | None = None,
                         runtime_profile: RuntimeProfile | None = None) -> ContextMeasurement:
-        if runtime_profile is not None and runtime_profile != self.profile:
+        profile = self.profile
+        if runtime_profile is not None and runtime_profile != profile:
             raise InferenceError("CONFLICT", "Measurement profile changed")
-        payload, image_count = self._payload(messages, tools, media, {})
-        return self._measure(payload, image_count)
+        payload, image_count = self._payload(messages, tools, media, {}, profile)
+        return self._measure(payload, image_count, profile)
 
     def cancel(self, job_id: str) -> bool:
         """Request cancellation of the matching active job; generate confirms the slot."""
@@ -221,11 +229,12 @@ class LlamaCpp:
                     pass
             return True
 
-    def _confirm_idle(self) -> None:
+    def _confirm_idle(self, context_tokens: int) -> None:
         deadline = monotonic() + self.cancel_timeout
         while monotonic() < deadline:
             try:
-                if not self.slot(timeout=min(1.0, max(0.01, deadline - monotonic())))["is_processing"]:
+                timeout = min(1.0, max(0.01, deadline - monotonic()))
+                if not self._slot(context_tokens, timeout=timeout)["is_processing"]:
                     return
             except (OSError, http.client.HTTPException):
                 pass
@@ -259,15 +268,17 @@ class LlamaCpp:
 
     def generate(self, plan: ContextPlan, *, response_format: JSON | None = None,
                  cache_prompt: bool = True, seed: int = 42) -> Iterator[JSON]:
+        job_id, scope_id = plan.job_id, plan.scope_id
+        profile = self.profile
         sequence = 0
 
         def event(kind: str, **fields: Any) -> JSON:
             nonlocal sequence
             sequence += 1
-            return {"type": kind, "job_id": plan.job_id, "seq": sequence,
-                    "scope_id": plan.scope_id, **fields}
+            return {"type": kind, "job_id": job_id, "seq": sequence,
+                    "scope_id": scope_id, **fields}
 
-        job = _Job(plan.job_id)
+        job = _Job(job_id)
         with self._lock:
             accepted = self._active is None
             if accepted:
@@ -279,33 +290,35 @@ class LlamaCpp:
         submitted = False
         terminal = None
         try:
-            profile = self.profile
+            revision = plan.runtime_profile_revision
             budget = plan.budget
-            reserve = budget["R"]
-            if (plan.runtime_profile_revision != profile.revision
-                    or budget["C"] != profile.effective_context_tokens
-                    or budget["S"] != profile.safety_margin_tokens):
+            context_tokens, reserve, margin = budget["C"], budget["R"], budget["S"]
+            input_bound = budget["input_token_bound"]
+            if (revision != profile.revision
+                    or context_tokens != profile.effective_context_tokens
+                    or margin != profile.safety_margin_tokens):
                 raise InferenceError("CONFLICT", "Context plan profile changed")
             if type(reserve) is not int or not 0 < reserve <= profile.generation_limit_tokens:
                 raise InferenceError("CONTEXT_LIMIT", "Output reservation is outside the profile")
-            if self.slot()["is_processing"]:
-                raise InferenceError("BUSY", "Runtime slot is already in use")
-
             options = {"max_tokens": reserve, "temperature": 0, "seed": seed,
                        "stream": True, "stream_options": {"include_usage": True},
                        "cache_prompt": cache_prompt}
             if response_format is not None:
                 options["response_format"] = response_format
-            payload, image_count = self._payload(plan.messages, plan.selected_tools, None, options)
-            measurement = self._measure(payload, image_count)
-            if measurement.input_token_bound + reserve + budget["S"] > budget["C"]:
+            payload, image_count = self._payload(plan.messages, plan.selected_tools, None, options, profile)
+            if self._slot(context_tokens)["is_processing"]:
+                raise InferenceError("BUSY", "Runtime slot is already in use")
+            measurement = self._measure(payload, image_count, profile)
+            if measurement.input_token_bound + reserve + margin > context_tokens:
                 raise InferenceError("CONTEXT_LIMIT", "Full prompt and reserves exceed the slot")
-            if measurement.input_token_bound > budget["input_token_bound"]:
+            if measurement.input_token_bound > input_bound:
                 raise InferenceError("CONFLICT", "Measured prompt exceeds the plan's input bound")
 
             if not job.cancel_requested.is_set():
                 yield event("started", measurement=measurement)
                 if not job.cancel_requested.is_set():
+                    if self.profile != profile:
+                        raise InferenceError("CONFLICT", "Runtime profile changed before submission")
                     submitted = True
                     terminal = yield from self._decode(
                         job, payload, reserve, measurement, event
@@ -322,7 +335,7 @@ class LlamaCpp:
             if cancelled:
                 try:
                     if submitted:
-                        self._confirm_idle()
+                        self._confirm_idle(profile.effective_context_tokens)
                     terminal = {"type": "cancelled"}
                 except (InferenceError, OSError, ValueError, http.client.HTTPException) as exc:
                     terminal = {"type": "failed", "code": "CANCEL_UNCONFIRMED", "detail": str(exc)}
