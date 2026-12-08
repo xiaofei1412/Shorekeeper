@@ -3,6 +3,7 @@ import {
   maxDialogueCharacters, speechLength, speechText,
   type DialogueEvent, type DialogueUpdate, type RuntimeStatus,
 } from '../shared.js'
+import { useVoiceInput } from './voice-input.js'
 
 type Attempt = { text: string; key: string }
 type Feedback = {
@@ -38,6 +39,11 @@ function mergeEvents(current: DialogueEvent[], incoming: DialogueEvent[]) {
 
 export function Dialogue({ status, visible }: { status?: RuntimeStatus; visible: boolean }) {
   const [input, setInput] = useState('')
+  const inputRevision = useRef(0)
+  const voice = useVoiceInput(visible, inputRevision, transcript => {
+    inputRevision.current++
+    setInput(current => current ? `${current}\n${transcript}` : transcript)
+  })
   const [events, setEvents] = useState<DialogueEvent[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState('')
@@ -158,6 +164,7 @@ export function Dialogue({ status, visible }: { status?: RuntimeStatus; visible:
 
   async function send(attempt: Attempt) {
     if (activeJob.current || sending.current) return
+    voice.clear()
     sending.current = true
     pending.current = attempt
     followLatest.current = true
@@ -186,6 +193,7 @@ export function Dialogue({ status, visible }: { status?: RuntimeStatus; visible:
       }
       activeJob.current = active
       setJob(active)
+      inputRevision.current++
       setInput('')
       setEvents(current => mergeEvents(current, [{
         eventId, scopeSeq, role: 'user', text: attempt.text, replyToEventId: null, jobStatus: 'queued',
@@ -275,7 +283,10 @@ export function Dialogue({ status, visible }: { status?: RuntimeStatus; visible:
       <form className="chat-compose" onSubmit={submit}>
         <label className="chat-label" htmlFor="chat-text">消息</label>
         <textarea
-          id="chat-text" value={input} onChange={event => setInput(event.target.value)}
+          id="chat-text" value={input} onChange={event => {
+            inputRevision.current++
+            setInput(event.target.value)
+          }}
           placeholder="输入消息…" readOnly={submitting || !!retry} aria-invalid={invalidText}
           aria-describedby={invalidText ? 'chat-limit' : undefined}
         />
@@ -284,6 +295,16 @@ export function Dialogue({ status, visible }: { status?: RuntimeStatus; visible:
           {retry
             ? <button type="button" id="chat-retry" onClick={() => void send(retry)} disabled={submitting}>核实发送</button>
             : <button type="submit" id="chat-send" disabled={!canSend}>发送</button>}
+          {voice.status?.state === 'recording'
+            ? <button type="button" id="chat-record-stop" onClick={voice.end}>结束录音</button>
+            : <button type="button" className="secondary" id="chat-record" onClick={voice.start}
+              disabled={submitting || !!retry || voice.status?.state === 'opening'}>开始录音</button>}
+          {voice.status?.state === 'review' && <button
+            type="button" className="secondary" id="chat-transcript-insert" onClick={voice.insertPending}
+          >插入转写</button>}
+          {voice.status && ['opening', 'recording', 'transcribing', 'review'].includes(voice.status.state) && <button
+            type="button" className="secondary" id="chat-record-cancel" onClick={voice.cancel}
+          >{voice.status.state === 'opening' || voice.status.state === 'recording' ? '取消录音' : '取消转写'}</button>}
           {job && <button
             type="button" className="secondary" id="chat-cancel" onClick={() => void cancel()}
             disabled={job.cancelRequested || job.status === 'cancelling'}
@@ -292,6 +313,9 @@ export function Dialogue({ status, visible }: { status?: RuntimeStatus; visible:
             type="button" className="secondary" onClick={() => void watch(job.jobId)}
           >重新连接回答</button>}
         </div>
+        {voice.status && <p id="chat-voice-status" data-state={voice.status.state}
+          className={voice.status.state === 'error' ? 'error' : 'subtext'} role="status"
+        >{voice.status.message}</p>}
         <p id="chat-status" className={errorState ? 'error' : 'subtext'}
           role="status" data-state={feedback?.status ?? inference}
         >

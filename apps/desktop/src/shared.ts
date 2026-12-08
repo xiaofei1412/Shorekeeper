@@ -33,6 +33,26 @@ export type RuntimeStatus =
 export type Speech = { assetId: string; duration: number }
 export type Result<T> = { ok: true; value: T } | { ok: false; message: string }
 
+export const voiceSampleRate = 16_000
+export const maxRecordingSeconds = 30
+export const maxRecordingBytes = 44 + voiceSampleRate * maxRecordingSeconds * 2
+
+export type VoiceInputFailure = { ok: false; error: { code: string; message: string } }
+export type VoiceRecordingResult = { ok: true; recordingId: string } | VoiceInputFailure
+export type VoiceTranscriptResult = { ok: true; recordingId: string; text: string } | VoiceInputFailure
+
+export interface VoiceInput {
+  begin(): Promise<VoiceRecordingResult>
+  transcribe(recordingId: string, wav: ArrayBuffer): Promise<VoiceTranscriptResult>
+  cancel(recordingId: string): Promise<void>
+}
+
+export const voiceInputChannels = {
+  begin: 'workbench:voice-input-begin',
+  transcribe: 'workbench:voice-input-transcribe',
+  cancel: 'workbench:voice-input-cancel',
+} as const
+
 export const maxDialogueCharacters = 65_536
 export const dialogueUpdateChannel = 'workbench:dialogue-update'
 
@@ -60,6 +80,7 @@ export type DialogueUpdate = {
 }
 
 export interface Workbench {
+  voiceInput: VoiceInput
   getRuntimeStatus(): Promise<Result<RuntimeStatus>>
   generateSpeech(text: string): Promise<Result<Speech>>
   readAudio(assetId: string): Promise<Result<Uint8Array<ArrayBuffer>>>
@@ -71,7 +92,7 @@ export interface Workbench {
   onDialogueUpdate(listener: (update: DialogueUpdate) => void): () => void
 }
 
-export const channels: Record<Exclude<keyof Workbench, 'onDialogueUpdate'>, string> = {
+export const channels: Record<Exclude<keyof Workbench, 'onDialogueUpdate' | 'voiceInput'>, string> = {
   getRuntimeStatus: 'workbench:status',
   generateSpeech: 'workbench:speech',
   readAudio: 'workbench:audio',
