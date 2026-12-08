@@ -2,10 +2,11 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, session } fro
 import { open, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { channels, dialogueUpdateChannel, isAssetId, type Result, type Workbench } from '../shared.js'
+import { channels, dialogueUpdateChannel, isAssetId, voiceInputChannels, type Result, type Workbench } from '../shared.js'
 import { generateSpeech, getRuntimeStatus, readAudio, validateSpeech, WorkbenchError } from './api.js'
 import { isWorkbenchSender, pageUrl, workbenchAsset } from './boundary.js'
 import { DialogueClient } from './dialogue.js'
+import { VoiceInputSession } from './voice-input.js'
 
 const configFile = process.env.SHOREKEEPER_DESKTOP_CONFIG
 const appFiles = fileURLToPath(new URL('../ui/', import.meta.url))
@@ -33,8 +34,8 @@ async function saveWav(path: string, bytes: Uint8Array) {
 
 async function launch() {
   const workbenchSession = session.fromPartition('workbench')
+  // Always ask the request handler. It consumes exactly one grant for the current recording.
   workbenchSession.setPermissionCheckHandler(() => false)
-  workbenchSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
   workbenchSession.on('will-download', event => event.preventDefault())
   workbenchSession.webRequest.onBeforeRequest((details, callback) => {
     const local = details.url.startsWith('workbench://local/') || details.url.startsWith('blob:workbench://local/')
@@ -64,6 +65,17 @@ async function launch() {
     },
   })
   const contents = window.webContents
+  const voiceInput = new VoiceInputSession(
+    fileURLToPath(new URL('../../../../tools/asr_worker/worker.py', import.meta.url)),
+    process.env.SHOREKEEPER_ASR_PYTHON,
+    process.env.SHOREKEEPER_ASR_MODEL_DIR,
+  )
+  workbenchSession.setPermissionRequestHandler((sender, permission, callback, details) => {
+    callback(sender === contents && !contents.isDestroyed() && contents.mainFrame.url === pageUrl &&
+      permission === 'media' && details.isMainFrame && details.requestingUrl === pageUrl &&
+      'mediaTypes' in details && details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'audio' &&
+      voiceInput.takeMicrophonePermission())
+  })
   contents.on('will-navigate', event => event.preventDefault())
   contents.on('will-frame-navigate', event => event.preventDefault())
   contents.on('will-redirect', event => event.preventDefault())
@@ -74,7 +86,25 @@ async function launch() {
       contents.send(dialogueUpdateChannel, update)
     }
   })
-  contents.once('render-process-gone', () => dialogue.dispose())
+  contents.on('render-process-gone', () => {
+    dialogue.dispose()
+    voiceInput.reset()
+  })
+  contents.on('did-start-navigation', details => {
+    if (details.isMainFrame && !details.isSameDocument) voiceInput.reset()
+  })
+
+  const rejectedVoiceCall = {
+    ok: false, error: { code: 'PERMISSION', message: '工作台拒绝了此录音调用。' },
+  }
+  ipcMain.handle(voiceInputChannels.begin, (event, ...args: unknown[]) =>
+    isWorkbenchSender(event, contents) && args.length === 0 ? voiceInput.begin() : rejectedVoiceCall)
+  ipcMain.handle(voiceInputChannels.transcribe, (event, ...args: unknown[]) =>
+    isWorkbenchSender(event, contents) && args.length === 2
+      ? voiceInput.transcribe(args[0], args[1]) : rejectedVoiceCall)
+  ipcMain.handle(voiceInputChannels.cancel, (event, ...args: unknown[]) => {
+    if (isWorkbenchSender(event, contents) && args.length === 1) voiceInput.cancel(args[0])
+  })
 
   type Generated = Awaited<ReturnType<typeof generateSpeech>> & {
     download?: Promise<Uint8Array<ArrayBuffer>>
@@ -159,7 +189,9 @@ async function launch() {
   })
   window.once('closed', () => {
     dialogue.dispose()
+    voiceInput.reset()
     for (const channel of Object.values(channels)) ipcMain.removeHandler(channel)
+    for (const channel of Object.values(voiceInputChannels)) ipcMain.removeHandler(channel)
   })
   await window.loadURL(pageUrl)
 }

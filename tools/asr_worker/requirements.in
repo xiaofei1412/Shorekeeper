@@ -1,0 +1,5 @@
+# CPython 3.12 on Windows x64, with PyTorch CPU wheels only.
+torch @ https://download.pytorch.org/whl/cpu/torch-2.7.1%2Bcpu-cp312-cp312-win_amd64.whl
+torchaudio @ https://download.pytorch.org/whl/cpu/torchaudio-2.7.1%2Bcpu-cp312-cp312-win_amd64.whl
+funasr==1.4.29
+numpy==1.26.4
