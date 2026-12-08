@@ -1,4 +1,4 @@
-"""Start the built Windows workbench and own its local speech service."""
+"""Start the built Windows workbench and own its local core service."""
 
 import http.client
 from importlib.util import find_spec
@@ -84,7 +84,7 @@ def tts_state(port, token):
         connection.close()
 
 
-def run(job, python, desktop, electron, config, tts_config, port, token_path, token, logs):
+def run(job, python, desktop, electron, config, tts_config, core_config, port, token_path, token, logs):
     backend_log = logs / "backend.log"
     backend = None
     workbench = None
@@ -97,10 +97,17 @@ def run(job, python, desktop, electron, config, tts_config, port, token_path, to
     signal.signal(signal.SIGINT, interrupt)
     signal.signal(signal.SIGBREAK, interrupt)
     try:
-        backend = start_owned(job, [
+        backend_args = [
             python, "-B", "-u", "-X", "utf8", "-m", "shorekeeper", "--port", str(port),
-            "--tts-config", tts_config, "--token-file", token_path,
-        ], ROOT, {**os.environ, "PYTHONPATH": str(ROOT / "src")}, backend_log)
+            "--token-file", token_path,
+        ]
+        if tts_config is not None:
+            backend_args.extend(("--tts-config", tts_config))
+        if core_config is not None:
+            backend_args.extend(("--core-config", core_config))
+        backend = start_owned(
+            job, backend_args, ROOT, {**os.environ, "PYTHONPATH": str(ROOT / "src")}, backend_log,
+        )
 
         bind_deadline = time.monotonic() + BIND_TIMEOUT
         while not interrupted:
@@ -113,7 +120,7 @@ def run(job, python, desktop, electron, config, tts_config, port, token_path, to
                 if f"Cannot listen on {HOST}:{port};".encode("ascii") in output:
                     raise LaunchError(
                         f"后端无法绑定 {HOST}:{port}，端口已占用或不可用。"
-                        "若已有语音服务，请按工作台 README 使用双终端方式连接。"
+                        "若已有本地服务，请按工作台 README 使用双终端方式连接。"
                     )
                 raise LaunchError("后端在启动时退出。请检查 backend.log 和核心 Python 环境。")
             if b"Local session token file:" in output:
@@ -128,7 +135,8 @@ def run(job, python, desktop, electron, config, tts_config, port, token_path, to
         electron_env.pop("ELECTRON_RUN_AS_NODE", None)
         workbench = start_owned(job, [electron, "."], desktop, electron_env, logs / "workbench.log")
         startup_deadline = time.monotonic() + STARTUP_TIMEOUT
-        ready = False
+        # Dialogue mode keeps the window usable while either model is unavailable.
+        ready = core_config is not None
         while not interrupted:
             exit_code = workbench.poll()
             if exit_code is not None:
@@ -136,7 +144,7 @@ def run(job, python, desktop, electron, config, tts_config, port, token_path, to
                     raise LaunchError(f"工作台异常退出（{exit_code}）。请检查 workbench.log 和本地构建。")
                 return 0
             if backend.poll() is not None:
-                raise LaunchError("语音后端提前退出。请检查 backend.log。")
+                raise LaunchError("本地后端提前退出。请检查 backend.log。")
             if not ready:
                 state = tts_state(port, token)
                 if state in ("failed", "not_configured"):
@@ -161,6 +169,23 @@ def run(job, python, desktop, electron, config, tts_config, port, token_path, to
                     process.wait(timeout=5)
 
 
+def load_service_configs(runtime):
+    core_override = os.environ.get("SHOREKEEPER_CORE_CONFIG")
+    core_config = (ROOT / (core_override or runtime / "core.toml")).resolve()
+    if not core_config.is_file():
+        if core_override:
+            raise LaunchError(f"缺少核心配置 {core_config}。请按 README 准备私有 TOML。")
+        core_config = None
+
+    tts_override = os.environ.get("SHOREKEEPER_TTS_CONFIG")
+    tts_config = (ROOT / (tts_override or runtime / "tts-config.json")).resolve()
+    if not tts_config.is_file():
+        if tts_override or core_config is None:
+            raise LaunchError(f"缺少 TTS 配置 {tts_config}。请按 README 指定既有 M05B1 私有配置。")
+        tts_config = None
+    return tts_config, core_config
+
+
 def main():
     logs = None
     try:
@@ -182,10 +207,8 @@ def main():
 
         runtime = ROOT / "local" / "runtime"
         config = (ROOT / os.environ.get("SHOREKEEPER_DESKTOP_CONFIG", runtime / "desktop-config.json")).resolve()
-        tts_config = (ROOT / os.environ.get("SHOREKEEPER_TTS_CONFIG", runtime / "tts-config.json")).resolve()
         port, token_path, token = load_desktop_config(config)
-        if not tts_config.is_file():
-            raise LaunchError(f"缺少 TTS 配置 {tts_config}。请按 README 指定既有 M05B1 私有配置。")
+        tts_config, core_config = load_service_configs(runtime)
 
         log_root = runtime / "desktop-launcher"
         log_root.mkdir(parents=True, exist_ok=True)
@@ -197,7 +220,9 @@ def main():
 
         job = WorkerJob()
         try:
-            return run(job, sys.executable, desktop, electron, config, tts_config, port, token_path, token, logs)
+            return run(
+                job, sys.executable, desktop, electron, config, tts_config, core_config, port, token_path, token, logs,
+            )
         finally:
             job.close()
     except (LaunchError, OSError, subprocess.SubprocessError) as error:

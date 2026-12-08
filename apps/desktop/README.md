@@ -1,6 +1,6 @@
-# 守岸人语音工作台
+# 守岸人工作台
 
-工作台调用 M05B1 本地服务，查看组件状态，输入文字生成、播放及保存 WAV。服务状态每次响应后隔约 2 秒刷新。
+工作台接入 M01B 本地文字对话与 M05B1 语音试听。可以发送文字、查看流式回复、停止当前回答并在下次打开时继续阅读已保存的历史。语音区支持生成、播放和保存 WAV。服务状态每次响应后隔约 2 秒刷新。
 
 ## Windows 双击启动
 
@@ -15,15 +15,32 @@ npm.cmd run build
 Pop-Location
 ```
 
-使用已经配置好的 M05B1 语音环境和私有 TTS 配置。默认从入口所在源码目录读取以下文件。
+默认从入口所在源码目录读取以下私有文件。不同源码工作树的 `local/` 独立。
 
 | 文件 | 内容 |
 | --- | --- |
 | `local/runtime/desktop-config.json` | 参照 `apps/desktop/desktop-config.example.json`，填写 `port` 和相对于配置目录的 `token_file` |
-| `local/runtime/tts-config.json` | [M05B1 私有 TTS 配置](../../tasks/M05B1-常驻TTS服务与本地调用.md)，指向已经准备好的语音解释器、模型及本地目录 |
-| 桌面配置指向的会话令牌文件 | 沿用手动启动正式后端时生成的原文件。首次尚无令牌时，先用下方方式启动一次正式后端生成文件，再停止该服务 |
+| `local/runtime/core.toml` | 启用文字对话时参照 [核心配置模板](../../configs/core.example.toml)，指定 SQLite 历史库。配置 `[inference]` 启用模型连接，其中端口和模型令牌文件与独立模型进程一致 |
+| `local/runtime/tts-config.json` | 启用语音时使用 [M05B1 私有 TTS 配置](../../tasks/M05B1-常驻TTS服务与本地调用.md)，指向既有语音解释器、模型及本地目录 |
+| 桌面配置指向的会话令牌文件 | 沿用正式后端生成的会话令牌。首次可按下方双终端方式启动一次后端生成文件，再停止后端。会话令牌与模型令牌各用独立文件 |
 
-双击源码根目录的 `启动工作台.cmd`。启动器用同一份桌面配置的端口和令牌文件启动后端及工作台。语音模型加载时可看到「加载中」，就绪后可生成。正常关闭工作台会停止本次启动的后端和语音进程。启动期间可在启动器窗口按 Ctrl+C 中断。
+使用文字对话时，先在独立终端启动锁定的 Qwen4-35B-A3B 16K 运行时。以下命令在源码根目录准备独立模型令牌并复用本机 M00 的锁定参数，使用核心模板的默认模型端口 18777。若已调整核心配置，同步更新示例中的模型端口和令牌路径。[M01B 启动步骤](../../tasks/M01B-核心推理接入与本地对话.md#启动与复验)
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path src).Path
+& .\.venv\Scripts\python.exe -c "from pathlib import Path; from shorekeeper.config import load_session_token; load_session_token(Path('local/runtime/llama-server.token'))"
+$modelRun = Get-Content -Raw -Encoding UTF8 -LiteralPath 'E:\守岸人\local\reports\M00\20261207-coordinator-snapshot-153800\16384\run.json' | ConvertFrom-Json
+$modelArgs = [string[]]$modelRun.command[1..($modelRun.command.Length - 1)]
+$modelArgs[[array]::IndexOf($modelArgs, '--port') + 1] = '18777'
+$modelArgs[[array]::IndexOf($modelArgs, '--api-key-file') + 1] = (Resolve-Path 'local/runtime/llama-server.token').Path
+& $modelRun.command[0] @modelArgs
+```
+
+模型开始加载后即可双击源码根目录的 `启动工作台.cmd`。
+
+已使用旧版工作台时，更新源码并重新运行 `npm.cmd run build` 即可沿用同一个 CMD 入口。本机只保留 TTS 私有配置时，入口会打开新版工作台并启用语音试听。要单独验证文字链路且本机已有 TTS 配置，可按下方双终端方式启动仅传 `--core-config` 的核心，再打开工作台。两项配置都给双击入口时，启动器会尝试启用两项服务，显存余量与首声另由M05B2验收。
+
+启动器用桌面配置的端口和会话令牌启动后端及工作台。找到私有核心配置时向后端传入 `--core-config`。仅准备 TTS 配置可沿用语音独立模式。仅准备核心配置可使用文字和形象预览，适合在独立工作树中错峰运行。两个配置都在时会分别尝试连接主模型和加载语音模型。关闭工作台会停止入口本次启动的后端及其语音进程。独立启动的主模型在自己的终端按 Ctrl+C 停止。启动期间可在启动器窗口按 Ctrl+C 中断。
 
 已有服务占用端口时，启动器会给出提示。要连接该服务，请保持服务运行，按双终端方式只启动工作台。启动器的后端与工作台日志在当前源码目录的 `local/runtime/desktop-launcher/run-*/`。语音 worker 日志仍位于 TTS 配置的 `log_root`。
 
@@ -32,15 +49,17 @@ Pop-Location
 ```powershell
 $env:SHOREKEEPER_CORE_PYTHON = 'E:\守岸人\.venv\Scripts\python.exe'
 $env:SHOREKEEPER_DESKTOP_CONFIG = 'E:\守岸人\local\runtime\desktop-config.json'
-$env:SHOREKEEPER_TTS_CONFIG = 'E:\守岸人\local\runtime\tts-config.json'
+# 按需要选择已准备的配置，两个环境变量也可以同时设置。
+$env:SHOREKEEPER_CORE_CONFIG = 'E:\守岸人\local\runtime\core.toml'
+# $env:SHOREKEEPER_TTS_CONFIG = 'E:\守岸人\local\runtime\tts-config.json'
 & '.\启动工作台.cmd'
 ```
 
 ## 双终端手动启动
 
-此方式单独管理服务。关闭工作台窗口只结束轮询和播放，退出后端时在服务终端按 Ctrl+C。
+此方式单独管理服务。关闭工作台窗口会清理客户端订阅和播放。退出独立后端时在服务终端按 Ctrl+C。
 
-先在源根目录用核心 Python 启动服务。以下路径对应本项目的 Windows 开发环境。
+先在源根目录用核心 Python 启动服务。以下是本项目 Windows 开发环境的语音独立模式示例。需要文字对话时加 `--core-config 'E:\守岸人\local\runtime\core.toml'`。只使用文字时省略 `--tts-config`。若同一端口的服务已在运行，可直接进入下一步，使用它的现有桌面配置。
 
 ```powershell
 Set-Location 'E:\守岸人'
@@ -70,8 +89,10 @@ npm.cmd start
 
 ## 使用
 
+主模型显示「已就绪」后，可以发送文字并查看逐步出现的回答。送出后使用「停止回答」可请求终止当前任务，窗口会根据服务端终态更新。失败或停止后，已接收的用户消息会保留在历史。使用同一核心配置中的数据库重启工作台，可继续读取历史。
+
 等右侧语音合成显示「已就绪」，输入 1–1000 个字符并点击「生成语音」。生成期间可继续查看服务状态。若服务正忙，待当前请求结束后可以手动重试。收到工作台等待超时提示时，服务端可能仍在生成。
 
 播放使用原生音频控件。点击「保存 WAV」可在 Windows 对话框选择新文件名，保存原始 WAV 字节。已有同名文件时请选择其他文件名。开始新一轮生成会清空工作台的上次结果。
 
-主进程只调用配置端口上的 `127.0.0.1`，音频经鉴权下载后交给播放器。令牌由主进程从服务的既有文件读取。输入和未保存音频在本窗口会话内使用。
+主进程使用服务的既有会话令牌连接配置端口上的 `127.0.0.1`，音频经鉴权下载后交给播放器。文字历史由核心保存在配置的私有数据库中。语音试听输入和未保存音频在本窗口会话内使用。

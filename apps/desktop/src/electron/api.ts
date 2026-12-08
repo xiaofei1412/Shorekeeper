@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises'
-import { request } from 'node:http'
+import { request, type IncomingMessage } from 'node:http'
 import { dirname, isAbsolute, resolve } from 'node:path'
 import {
   componentNames, isAssetId, maxSpeechCharacters, speechLength, speechText, voiceProfile,
@@ -17,7 +17,7 @@ type Config = { port: number; tokenFile: string }
 type Connection = { port: number; token?: string }
 type Endpoint = 'health' | 'status' | 'speech' | 'audio'
 
-function record(value: unknown): Record<string, unknown> {
+export function record(value: unknown): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new WorkbenchError('后端返回的数据格式无效。')
   }
@@ -47,7 +47,7 @@ async function loadConfig(configFile: string | undefined): Promise<Config> {
   return { port: data.port, tokenFile: resolve(dirname(configFile), tokenFile) }
 }
 
-async function authenticate(config: Config): Promise<Connection> {
+async function authenticate(config: Config) {
   let token
   try {
     token = (await readFile(config.tokenFile, 'utf8')).trim()
@@ -58,6 +58,56 @@ async function authenticate(config: Config): Promise<Connection> {
     throw new WorkbenchError('会话令牌格式无效。请检查后端正在使用的令牌文件。')
   }
   return { port: config.port, token }
+}
+
+export async function authenticatedConnection(configFile: string | undefined) {
+  return authenticate(await loadConfig(configFile))
+}
+
+export function requestLoopback(
+  connection: Connection,
+  path: string,
+  method: 'GET' | 'POST',
+  accept: string,
+  signal: AbortSignal,
+  body?: string,
+) {
+  return new Promise<IncomingMessage>((resolve, reject) => {
+    const req = request({
+      hostname: '127.0.0.1',
+      port: connection.port,
+      path,
+      method,
+      agent: false,
+      signal,
+      headers: {
+        Accept: accept,
+        ...(body === undefined ? {} : {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(body),
+        }),
+        ...(connection.token === undefined ? {} : { Authorization: `Bearer ${connection.token}` }),
+      },
+    }, resolve)
+    req.on('error', reject)
+    req.end(body)
+  })
+}
+
+export async function readResponse(response: IncomingMessage, mediaType: string, maxBytes: number) {
+  const contentType = response.headers['content-type']?.split(';')[0]?.trim().toLowerCase()
+  if (contentType !== mediaType || Number(response.headers['content-length']) > maxBytes) {
+    response.destroy()
+    throw new WorkbenchError('后端返回的数据类型或大小无效。')
+  }
+  let size = 0
+  const chunks: Buffer[] = []
+  for await (const chunk of response) {
+    size += chunk.length
+    if (size > maxBytes) throw new WorkbenchError('后端返回的数据超过工作台接收上限。')
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks, size)
 }
 
 function statusError(status: number, endpoint: Endpoint) {
@@ -87,43 +137,14 @@ async function call(connection: Connection, endpoint: Endpoint, input?: string) 
   const timeout = AbortSignal.timeout(isSpeech ? speechTimeout : isAudio ? 15_000 : shortTimeout)
 
   try {
-    const response = await new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
-      const req = request({
-        hostname: '127.0.0.1',
-        port: connection.port,
-        path,
-        method: isSpeech ? 'POST' : 'GET',
-        agent: false,
-        signal: timeout,
-        headers: {
-          Accept: isAudio ? 'audio/wav' : 'application/json',
-          ...(body === undefined ? {} : {
-            'Content-Type': 'application/json',
-            'Content-Length': Buffer.byteLength(body),
-          }),
-          ...(connection.token === undefined ? {} : { Authorization: `Bearer ${connection.token}` }),
-        },
-      }, resolve)
-      req.on('error', reject)
-      req.end(body)
-    })
+    const mediaType = isAudio ? 'audio/wav' : 'application/json'
+    const response = await requestLoopback(connection, path, isSpeech ? 'POST' : 'GET', mediaType, timeout, body)
     const status = response.statusCode ?? 0
-    const contentType = response.headers['content-type']?.split(';')[0]?.trim().toLowerCase()
-    const maxBytes = isAudio ? maxAudioBytes : 64 * 1024
-    if (status !== 200 || contentType !== (isAudio ? 'audio/wav' : 'application/json') ||
-        Number(response.headers['content-length']) > maxBytes) {
+    if (status !== 200) {
       response.destroy()
-      if (status !== 200) throw new WorkbenchError(statusError(status, endpoint))
-      throw new WorkbenchError('后端返回的数据类型或大小无效。')
+      throw new WorkbenchError(statusError(status, endpoint))
     }
-    let size = 0
-    const chunks: Buffer[] = []
-    for await (const chunk of response) {
-      size += chunk.length
-      if (size > maxBytes) throw new WorkbenchError('后端返回的数据超过工作台接收上限。')
-      chunks.push(chunk)
-    }
-    return Buffer.concat(chunks, size)
+    return await readResponse(response, mediaType, isAudio ? maxAudioBytes : 64 * 1024)
   } catch (error) {
     if (error instanceof WorkbenchError) throw error
     if (timeout.aborted) {
@@ -135,7 +156,7 @@ async function call(connection: Connection, endpoint: Endpoint, input?: string) 
   }
 }
 
-function json(bytes: Buffer) {
+export function json(bytes: Buffer) {
   let value: unknown
   try {
     value = JSON.parse(bytes.toString('utf8'))
