@@ -5,6 +5,7 @@ import {
   type Component, type ComponentState, type RuntimeStatus, type Speech, type Workbench,
 } from '../shared.js'
 import { AvatarPreview } from './avatar-preview.js'
+import { Dialogue } from './dialogue.js'
 import './style.css'
 
 declare global {
@@ -109,6 +110,7 @@ function Playback({ data, onSpeaking }: { data: AudioData; onSpeaking: (speaking
 
 function App() {
   const status = useRuntimeStatus()
+  const [mode, setMode] = useState<'chat' | 'voice'>('chat')
   const [input, setInput] = useState('')
   const [message, setMessage] = useState('')
   const [failed, setFailed] = useState(false)
@@ -171,43 +173,53 @@ function App() {
   return (
     <main>
       <header className="page-header">
-        <h1>守岸人语音工作台</h1>
-        <p>输入文字，使用本地语音服务生成音频。</p>
+        <h1>守岸人工作台</h1>
       </header>
-      <div className="layout">
+      <div className="layout" data-mode={mode}>
         <div className="workflow">
-          <form className="card compose" onSubmit={generate}>
-            <div className="field-heading">
-              <h2><label htmlFor="speech-text">合成文字</label></h2>
-              <span id="speech-count" className="counter" data-invalid={tooLong}>{count} / {maxSpeechCharacters}</span>
-            </div>
-            <textarea
-              id="speech-text" value={input} onChange={event => setInput(event.target.value)}
-              placeholder="输入要朗读的文字…" aria-describedby={tooLong ? 'speech-count text-limit' : 'speech-count'}
-              aria-invalid={tooLong}
-            />
-            {tooLong && <p className="error" id="text-limit">文字超过 1000 字符，请缩短后再生成。</p>}
-            <div className="actions">
-              <button type="submit" disabled={busy || saving || tts !== 'ready' || !count || tooLong}>
-                {busy ? '处理中…' : '生成语音'}
-              </button>
-              <p role="status" className={failed ? 'error' : 'subtext'}>
-                {message || (tts === 'ready' ? '' : tts ? `语音合成${stateLabels[tts]}` : '等待本地语音服务连接')}
-              </p>
-            </div>
-          </form>
-          <section className="card output" aria-labelledby="audio-title">
-            <div className="field-heading">
-              <h2 id="audio-title">生成音频</h2>
-              <button type="button" className="secondary" onClick={save} disabled={!audio || saving}>
-                {saving ? '保存中…' : '保存 WAV'}
-              </button>
-            </div>
-            {audio
-              ? <Playback key={audio.assetId} data={audio} onSpeaking={setSpeaking} />
-              : <p className="empty">暂无可播放音频</p>}
-            {saveMessage && <p role="status" className="subtext">{saveMessage}</p>}
-          </section>
+          <nav className="work-mode" aria-label="工作台功能">
+            <button type="button" id="chat-tab" aria-pressed={mode === 'chat'} onClick={() => setMode('chat')}>
+              文字聊天
+            </button>
+            <button type="button" id="voice-tab" aria-pressed={mode === 'voice'} onClick={() => setMode('voice')}>
+              语音试听
+            </button>
+          </nav>
+          <div hidden={mode !== 'chat'}><Dialogue status={status} visible={mode === 'chat'} /></div>
+          <div className="workflow voice-workflow" hidden={mode !== 'voice'}>
+            <form className="card compose" onSubmit={generate}>
+              <div className="field-heading">
+                <h2><label htmlFor="speech-text">合成文字</label></h2>
+                <span id="speech-count" className="counter" data-invalid={tooLong}>{count} / {maxSpeechCharacters}</span>
+              </div>
+              <textarea
+                id="speech-text" value={input} onChange={event => setInput(event.target.value)}
+                placeholder="输入要朗读的文字…" aria-describedby={tooLong ? 'speech-count text-limit' : 'speech-count'}
+                aria-invalid={tooLong}
+              />
+              {tooLong && <p className="error" id="text-limit">文字超过 1000 字符，请缩短后再生成。</p>}
+              <div className="actions">
+                <button type="submit" disabled={busy || saving || tts !== 'ready' || !count || tooLong}>
+                  {busy ? '处理中…' : '生成语音'}
+                </button>
+                <p role="status" className={failed ? 'error' : 'subtext'}>
+                  {message || (tts === 'ready' ? '' : tts ? `语音合成${stateLabels[tts]}` : '等待本地语音服务连接')}
+                </p>
+              </div>
+            </form>
+            <section className="card output" aria-labelledby="audio-title">
+              <div className="field-heading">
+                <h2 id="audio-title">生成音频</h2>
+                <button type="button" className="secondary" onClick={save} disabled={!audio || saving}>
+                  {saving ? '保存中…' : '保存 WAV'}
+                </button>
+              </div>
+              {audio
+                ? <Playback key={audio.assetId} data={audio} onSpeaking={setSpeaking} />
+                : <p className="empty">暂无可播放音频</p>}
+              {saveMessage && <p role="status" className="subtext">{saveMessage}</p>}
+            </section>
+          </div>
         </div>
         <AvatarPreview speaking={speaking} />
         <StatusPanel status={status} />

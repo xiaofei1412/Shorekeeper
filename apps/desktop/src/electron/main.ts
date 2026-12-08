@@ -2,9 +2,10 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, session } fro
 import { open, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { channels, isAssetId, type Result, type Workbench } from '../shared.js'
+import { channels, dialogueUpdateChannel, isAssetId, type Result, type Workbench } from '../shared.js'
 import { generateSpeech, getRuntimeStatus, readAudio, validateSpeech, WorkbenchError } from './api.js'
 import { isWorkbenchSender, pageUrl, workbenchAsset } from './boundary.js'
+import { DialogueClient } from './dialogue.js'
 
 const configFile = process.env.SHOREKEEPER_DESKTOP_CONFIG
 const appFiles = fileURLToPath(new URL('../ui/', import.meta.url))
@@ -47,7 +48,7 @@ async function launch() {
 
   Menu.setApplicationMenu(null)
   const window = new BrowserWindow({
-    title: '守岸人语音工作台',
+    title: '守岸人工作台',
     width: 1120,
     height: 810,
     minWidth: 600,
@@ -68,6 +69,12 @@ async function launch() {
   contents.on('will-redirect', event => event.preventDefault())
   contents.on('will-attach-webview', event => event.preventDefault())
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  const dialogue = new DialogueClient(configFile, update => {
+    if (!contents.isDestroyed() && contents.mainFrame.url === pageUrl) {
+      contents.send(dialogueUpdateChannel, update)
+    }
+  })
+  contents.once('render-process-gone', () => dialogue.dispose())
 
   type Generated = Awaited<ReturnType<typeof generateSpeech>> & {
     download?: Promise<Uint8Array<ArrayBuffer>>
@@ -85,7 +92,7 @@ async function launch() {
     return current
   }
 
-  function handle<K extends keyof Workbench>(
+  function handle<K extends keyof typeof channels>(
     name: K,
     arity: number,
     run: (...args: unknown[]) => Promise<Awaited<ReturnType<Workbench[K]>> extends Result<infer T> ? T : never>,
@@ -103,6 +110,10 @@ async function launch() {
   }
 
   handle('getRuntimeStatus', 0, () => getRuntimeStatus(configFile))
+  handle('getDialogueHistory', 1, afterSeq => dialogue.history(afterSeq))
+  handle('submitDialogue', 2, (text, key) => dialogue.submit(text, key))
+  handle('watchDialogue', 1, jobId => dialogue.watch(jobId))
+  handle('cancelDialogue', 1, jobId => dialogue.cancel(jobId))
   handle('generateSpeech', 1, async input => {
     const text = validateSpeech(input)
     if (generating || saving) throw new WorkbenchError('请等待此窗口的当前操作结束。')
@@ -147,6 +158,7 @@ async function launch() {
     }
   })
   window.once('closed', () => {
+    dialogue.dispose()
     for (const channel of Object.values(channels)) ipcMain.removeHandler(channel)
   })
   await window.loadURL(pageUrl)
@@ -154,6 +166,6 @@ async function launch() {
 
 app.once('window-all-closed', () => app.quit())
 app.whenReady().then(launch).catch(() => {
-  dialog.showErrorBox('守岸人语音工作台', '无法打开工作台。请检查本地构建是否完整。')
+  dialog.showErrorBox('守岸人工作台', '无法打开工作台。请检查本地构建是否完整。')
   app.exit(1)
 })
