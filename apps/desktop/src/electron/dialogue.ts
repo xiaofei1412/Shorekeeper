@@ -21,6 +21,8 @@ type ActiveReply = {
   update: DialogueUpdate
   scopeId: string
   eventId: string
+  responseId?: string
+  segmentId?: string
   retries: number
   cleanup?: () => void
   retryTimer?: ReturnType<typeof setTimeout>
@@ -161,13 +163,18 @@ export class DialogueClient {
             : { status: 'unknown', message: unknownSubmission }
         }
         const data = json(await readResponse(response, 'application/json', 64 * 1024))
-        const { job_id: jobId, event_id: eventId, scope_seq: scopeSeq, scope_id: scopeId } = data
+        const { job_id: jobId, event_id: eventId, scope_seq: scopeSeq, scope_id: scopeId,
+          response_id: responseId, segment_id: segmentId } = data
         if (!isAssetId(jobId) || !isAssetId(eventId) || !isSequence(scopeSeq, 1) || !validScope(scopeId)) {
           throw new WorkbenchError(invalidData)
         }
         this.bindScope(scopeId)
         this.lifetime.signal.throwIfAborted()
-        this.active = { update: { jobId, seq: 0, status: 'queued', text: '' }, scopeId, eventId, retries: 0 }
+        this.active = {
+          update: { jobId, seq: 0, status: 'queued', text: '' }, scopeId, eventId, retries: 0,
+          responseId: isAssetId(responseId) ? responseId : undefined,
+          segmentId: isAssetId(segmentId) ? segmentId : undefined,
+        }
         return { status: 'accepted', jobId, eventId, scopeSeq }
       } catch {
         return { status: 'unknown', message: unknownSubmission }
@@ -280,6 +287,12 @@ export class DialogueClient {
         update.status = 'completed'
         update.replyEventId = frame.event_id
         update.replyScopeSeq = frame.scope_seq
+        // The existing text path also accepts older responses without speech association.
+        if (job.responseId && job.segmentId &&
+            frame.response_id === job.responseId && frame.segment_id === job.segmentId) {
+          update.responseId = job.responseId
+          update.segmentId = job.segmentId
+        }
         break
       case 'failed':
         update.message = failure(frame.error)

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
+import { EventEmitter, on, once } from 'node:events'
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -8,6 +9,7 @@ import { test } from 'node:test'
 
 import { generateSpeech, getRuntimeStatus, readAudio, validateSpeech } from '../dist/electron/api.js'
 import { isWorkbenchSender, pageUrl, workbenchAsset } from '../dist/electron/boundary.js'
+import { ReplyReadout } from '../dist/electron/readout.js'
 import { isAssetId, speechLength, speechText } from '../dist/shared.js'
 
 const fixtureToken = 'x'.repeat(43)
@@ -178,4 +180,153 @@ test('status timeout has a short total deadline and preserves the visible failur
   const status = await getRuntimeStatus(configFile)
   assert.equal(status.connected, false)
   assert.match(status.message, /超时/)
+})
+
+function completed(text = '这是已保存的完整回复。') {
+  return {
+    status: 'completed', jobId: randomUUID(), seq: 4, text,
+    replyEventId: randomUUID(), replyScopeSeq: 2, responseId: randomUUID(), segmentId: randomUUID(),
+  }
+}
+
+async function readoutFixture(context, handle) {
+  const requests = []
+  const events = new EventEmitter()
+  const updates = []
+  const port = await listen(context, async (request, response) => {
+    assert.equal(request.headers.authorization, 'Bearer ' + fixtureToken)
+    if (request.url === '/api/v1/speech') {
+      const chunks = []
+      for await (const chunk of request) chunks.push(chunk)
+      requests.push(JSON.parse(Buffer.concat(chunks)))
+    }
+    await handle(request, response)
+  })
+  const readout = new ReplyReadout(await configure(context, port), update => {
+    updates.push(update)
+    events.emit('update', update)
+  })
+  context.after(() => readout.reset())
+  return {
+    readout, requests, updates,
+    async waitFor(state) {
+      for await (const [update] of on(events, 'update', { signal: AbortSignal.timeout(3_000) })) {
+        if (update.state === state) return update
+      }
+    },
+  }
+}
+
+function speechResult(response) {
+  response.writeHead(200, jsonHeaders).end(JSON.stringify({
+    status: 'succeeded', audio_asset_id: assetId, format: 'wav', duration_s: 2 / 24000, error: null,
+  }))
+}
+
+test('readout is opt-in and binds one fixed R1 request to the saved live completion', async context => {
+  const { readout, requests, updates, waitFor } = await readoutFixture(context, (request, response) => {
+    if (request.url === '/api/v1/speech') speechResult(response)
+    else {
+      assert.equal(request.url, '/api/v1/audio/' + assetId)
+      response.writeHead(200, { 'Content-Type': 'audio/wav' }).end(wav())
+    }
+  })
+  const off = completed()
+  readout.track(off.jobId, readout.stop())
+  readout.observe(off)
+  readout.setEnabled(true)
+  readout.observe(completed()) // No submitted live job.
+  readout.observe(off)
+  assert.deepEqual(updates, [])
+  const live = completed('𠮷'.repeat(1000))
+  readout.track(live.jobId, readout.stop())
+  readout.observe({ ...live, status: 'running' })
+  const result = waitFor('audio')
+  readout.observe(live)
+  readout.observe(live)
+  assert.deepEqual(await result, {
+    state: 'audio', playbackId: live.replyEventId, bytes: new Uint8Array(wav()),
+  })
+  assert.deepEqual(requests, [{
+    text: live.text, voice_profile_version: 'shorekeeper-r1-v1',
+    response_id: live.responseId, segment_id: live.segmentId, cancel_group_id: live.jobId,
+  }])
+
+  const replay = completed()
+  const epoch = readout.stop()
+  readout.setEnabled(false)
+  readout.setEnabled(true)
+  readout.track(replay.jobId, epoch)
+  readout.observe(replay)
+  assert.deepEqual(updates.map(update => update.state), ['synthesizing', 'audio', 'stopped'])
+})
+
+test('long replies, missing association, busy TTS and unavailable TTS keep the text path independent', async context => {
+  let code = 429
+  const { readout, requests, updates, waitFor } = await readoutFixture(context, (_request, response) => {
+    if (code === 0) response.destroy()
+    else response.writeHead(code).end()
+  })
+  readout.setEnabled(true)
+  for (const update of [completed('𠮷'.repeat(1001)), { ...completed(), responseId: undefined }]) {
+    readout.track(update.jobId, readout.stop())
+    readout.observe(update)
+    assert.equal(updates.at(-1).state, 'failed')
+  }
+  assert.match(updates[0].message, /1000/)
+  assert.deepEqual(requests, [])
+  for (const [status, reason] of [[429, /正忙/], [503, /暂不可用/], [504, /超时/], [0, /无法连接/]]) {
+    code = status
+    const live = completed()
+    readout.track(live.jobId, readout.stop())
+    const failed = waitFor('failed')
+    readout.observe(live)
+    assert.match((await failed).message, reason)
+  }
+  const cancelled = completed()
+  readout.track(cancelled.jobId, readout.stop())
+  readout.observe({ ...cancelled, status: 'cancelled' })
+  readout.observe(cancelled)
+  assert.equal(requests.length, 4)
+})
+
+test('stopping obsolete synthesis or download discards its result and never delays the next reply', async context => {
+  let stage = 'speech'
+  let held = Promise.withResolvers()
+  const { readout, requests, updates, waitFor } = await readoutFixture(context, (request, response) => {
+    if (request.url === '/api/v1/speech') {
+      if (stage === 'speech') held.resolve(response)
+      else speechResult(response)
+    } else if (stage === 'download') {
+      held.resolve(response)
+    } else {
+      response.writeHead(200, { 'Content-Type': 'audio/wav' }).end(wav())
+    }
+  })
+  readout.setEnabled(true)
+  for (const blocked of ['speech', 'download']) {
+    stage = blocked
+    held = Promise.withResolvers()
+    const obsolete = completed()
+    readout.track(obsolete.jobId, readout.stop())
+    readout.observe(obsolete)
+    const request = await held.promise
+    const closed = once(request, 'close')
+    readout.stop()
+    const stopped = updates.at(-1)
+    assert.equal(stopped.state, 'stopped')
+    assert.equal(stopped.message.includes('仍占用'), blocked === 'speech')
+    await closed
+
+    stage = 'none'
+    const live = completed()
+    readout.track(live.jobId, readout.stop())
+    const audio = waitFor('audio')
+    readout.observe(live)
+    if (blocked === 'speech') speechResult(request)
+    else request.end(wav())
+    assert.equal((await audio).playbackId, live.replyEventId)
+    assert.ok(updates.every(update => update.state !== 'audio' || update.playbackId !== obsolete.replyEventId))
+  }
+  assert.equal(requests.length, 4)
 })

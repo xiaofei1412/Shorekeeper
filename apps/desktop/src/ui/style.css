@@ -116,6 +116,7 @@ audio { display: block; width: 100%; }
 .chat-label { display: block; margin-bottom: 5px; font-weight: 600; }
 .chat-compose textarea { min-height: 82px; padding: 9px 11px; }
 .chat-compose .actions { gap: 8px; flex-wrap: wrap; margin: 9px 0 3px; }
+#chat-readout-toggle[aria-pressed="true"] { background: #d6ebe5; border-color: #81a99e; }
 #chat-status { min-height: 1.65em; }
 
 .avatar { padding: 16px; min-width: 0; }

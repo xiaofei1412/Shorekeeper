@@ -2,10 +2,14 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, net, protocol, session } fro
 import { open, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { channels, dialogueUpdateChannel, isAssetId, voiceInputChannels, type Result, type Workbench } from '../shared.js'
+import {
+  channels, dialogueUpdateChannel, isAssetId, readoutChannels, voiceInputChannels,
+  type Result, type Workbench,
+} from '../shared.js'
 import { generateSpeech, getRuntimeStatus, readAudio, validateSpeech, WorkbenchError } from './api.js'
 import { isWorkbenchSender, pageUrl, workbenchAsset } from './boundary.js'
 import { DialogueClient } from './dialogue.js'
+import { ReplyReadout } from './readout.js'
 import { VoiceInputSession } from './voice-input.js'
 
 const configFile = process.env.SHOREKEEPER_DESKTOP_CONFIG
@@ -81,24 +85,48 @@ async function launch() {
   contents.on('will-redirect', event => event.preventDefault())
   contents.on('will-attach-webview', event => event.preventDefault())
   contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  const readout = new ReplyReadout(configFile, update => {
+    if (!contents.isDestroyed() && contents.mainFrame.url === pageUrl) {
+      contents.send(readoutChannels.update, update)
+    }
+  })
   const dialogue = new DialogueClient(configFile, update => {
     if (!contents.isDestroyed() && contents.mainFrame.url === pageUrl) {
       contents.send(dialogueUpdateChannel, update)
+      readout.observe(update)
     }
   })
   contents.on('render-process-gone', () => {
     dialogue.dispose()
     voiceInput.reset()
+    readout.reset()
   })
   contents.on('did-start-navigation', details => {
-    if (details.isMainFrame && !details.isSameDocument) voiceInput.reset()
+    if (details.isMainFrame && !details.isSameDocument) {
+      voiceInput.reset()
+      readout.reset()
+    }
   })
 
+  const rejectedCall = { ok: false, message: '工作台拒绝了此调用。' }
+  ipcMain.handle(readoutChannels.setEnabled, (event, ...args: unknown[]) => {
+    if (!isWorkbenchSender(event, contents) || args.length !== 1 || typeof args[0] !== 'boolean') return rejectedCall
+    readout.setEnabled(args[0])
+    return { ok: true, value: undefined }
+  })
+  ipcMain.handle(readoutChannels.stop, (event, ...args: unknown[]) => {
+    if (!isWorkbenchSender(event, contents) || args.length !== 0) return rejectedCall
+    readout.stop()
+    return { ok: true, value: undefined }
+  })
   const rejectedVoiceCall = {
     ok: false, error: { code: 'PERMISSION', message: '工作台拒绝了此录音调用。' },
   }
-  ipcMain.handle(voiceInputChannels.begin, (event, ...args: unknown[]) =>
-    isWorkbenchSender(event, contents) && args.length === 0 ? voiceInput.begin() : rejectedVoiceCall)
+  ipcMain.handle(voiceInputChannels.begin, (event, ...args: unknown[]) => {
+    if (!isWorkbenchSender(event, contents) || args.length !== 0) return rejectedVoiceCall
+    readout.stop()
+    return voiceInput.begin()
+  })
   ipcMain.handle(voiceInputChannels.transcribe, (event, ...args: unknown[]) =>
     isWorkbenchSender(event, contents) && args.length === 2
       ? voiceInput.transcribe(args[0], args[1]) : rejectedVoiceCall)
@@ -141,12 +169,21 @@ async function launch() {
 
   handle('getRuntimeStatus', 0, () => getRuntimeStatus(configFile))
   handle('getDialogueHistory', 1, afterSeq => dialogue.history(afterSeq))
-  handle('submitDialogue', 2, (text, key) => dialogue.submit(text, key))
+  handle('submitDialogue', 2, async (text, key) => {
+    const epoch = readout.stop()
+    const result = await dialogue.submit(text, key)
+    if (result.status === 'accepted') readout.track(result.jobId, epoch)
+    return result
+  })
   handle('watchDialogue', 1, jobId => dialogue.watch(jobId))
-  handle('cancelDialogue', 1, jobId => dialogue.cancel(jobId))
+  handle('cancelDialogue', 1, jobId => {
+    readout.stop()
+    return dialogue.cancel(jobId)
+  })
   handle('generateSpeech', 1, async input => {
     const text = validateSpeech(input)
     if (generating || saving) throw new WorkbenchError('请等待此窗口的当前操作结束。')
+    readout.stop()
     generating = true
     current = undefined
     try {
@@ -190,8 +227,11 @@ async function launch() {
   window.once('closed', () => {
     dialogue.dispose()
     voiceInput.reset()
+    readout.reset()
     for (const channel of Object.values(channels)) ipcMain.removeHandler(channel)
     for (const channel of Object.values(voiceInputChannels)) ipcMain.removeHandler(channel)
+    ipcMain.removeHandler(readoutChannels.setEnabled)
+    ipcMain.removeHandler(readoutChannels.stop)
   })
   await window.loadURL(pageUrl)
 }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type MouseEvent, type RefObject } from 'react'
-import { maxRecordingBytes, maxRecordingSeconds, voiceSampleRate } from '../shared.js'
+import { maxRecordingBytes, maxRecordingSeconds, voiceSampleRate, type VoiceRecordingResult } from '../shared.js'
 import captureModule from './pcm-capture.js?url&no-inline'
 
 type VoiceStatus = {
@@ -146,7 +146,7 @@ export function useVoiceInput(visible: boolean, revision: RefObject<number>, ins
     }
   }
 
-  async function start(event: MouseEvent<HTMLButtonElement>) {
+  async function start(event: MouseEvent<HTMLButtonElement>, begin: () => Promise<VoiceRecordingResult>) {
     if (!visible || document.hidden || !event.nativeEvent.isTrusted ||
         active.current?.phase === 'opening' || active.current?.phase === 'recording') return
     if (active.current) discard(active.current)
@@ -162,7 +162,7 @@ export function useVoiceInput(visible: boolean, revision: RefObject<number>, ins
       () => fail(recording, '打开麦克风超时。请检查权限和设备后重试。'), 15_000,
     )
     try {
-      const result = await window.workbench.voiceInput.begin()
+      const result = await begin()
       if (active.current !== recording) {
         if (result.ok) cancelGrant(result.recordingId)
         return

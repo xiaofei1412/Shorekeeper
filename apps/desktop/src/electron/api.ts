@@ -16,6 +16,7 @@ export class WorkbenchError extends Error {}
 type Config = { port: number; tokenFile: string }
 type Connection = { port: number; token?: string }
 type Endpoint = 'health' | 'status' | 'speech' | 'audio'
+type SpeechAssociation = { responseId: string; segmentId: string; jobId: string }
 
 export function record(value: unknown): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -129,16 +130,26 @@ function statusError(status: number, endpoint: Endpoint) {
   }
 }
 
-async function call(connection: Connection, endpoint: Endpoint, input?: string) {
+async function call(connection: Connection, endpoint: Endpoint, input?: string, options?: {
+  association?: SpeechAssociation
+  signal?: AbortSignal
+}) {
   const isSpeech = endpoint === 'speech'
   const isAudio = endpoint === 'audio'
   const path = isAudio ? `/api/v1/audio/${input}` : `/api/v1/${endpoint}`
-  const body = isSpeech ? JSON.stringify({ text: input, voice_profile_version: voiceProfile }) : undefined
+  const association = options?.association
+  const body = isSpeech ? JSON.stringify({
+    text: input, voice_profile_version: voiceProfile,
+    ...(association && {
+      response_id: association.responseId, segment_id: association.segmentId, cancel_group_id: association.jobId,
+    }),
+  }) : undefined
   const timeout = AbortSignal.timeout(isSpeech ? speechTimeout : isAudio ? 15_000 : shortTimeout)
+  const signal = options?.signal ? AbortSignal.any([timeout, options.signal]) : timeout
 
   try {
     const mediaType = isAudio ? 'audio/wav' : 'application/json'
-    const response = await requestLoopback(connection, path, isSpeech ? 'POST' : 'GET', mediaType, timeout, body)
+    const response = await requestLoopback(connection, path, isSpeech ? 'POST' : 'GET', mediaType, signal, body)
     const status = response.statusCode ?? 0
     if (status !== 200) {
       response.destroy()
@@ -202,9 +213,12 @@ export function validateSpeech(value: unknown): string {
   return text
 }
 
-export async function generateSpeech(configFile: string | undefined, text: string) {
+export async function generateSpeech(
+  configFile: string | undefined, text: string, association?: SpeechAssociation, signal?: AbortSignal,
+) {
   const connection = await authenticate(await loadConfig(configFile))
-  const data = json(await call(connection, 'speech', text))
+  signal?.throwIfAborted()
+  const data = json(await call(connection, 'speech', text, { association, signal }))
   const { audio_asset_id: assetId, duration_s: duration } = data
   if (data.status !== 'succeeded' || !isAssetId(assetId) || data.format !== 'wav' ||
       typeof duration !== 'number' || !Number.isFinite(duration) || duration <= 0 || data.error !== null) {
@@ -241,9 +255,9 @@ function validWav(bytes: Buffer, duration: number): boolean {
     Math.abs(sampleBytes / 48_000 - duration) <= 1 / 24_000
 }
 
-export async function readAudio(connection: Connection, speech: Speech) {
+export async function readAudio(connection: Connection, speech: Speech, signal?: AbortSignal) {
   if (!isAssetId(speech.assetId)) throw new WorkbenchError('音频标识无效。')
-  const bytes = await call(connection, 'audio', speech.assetId)
+  const bytes = await call(connection, 'audio', speech.assetId, { signal })
   if (!validWav(bytes, speech.duration)) {
     throw new WorkbenchError('下载的 WAV 数据不完整，或与服务返回的音频格式不符。')
   }

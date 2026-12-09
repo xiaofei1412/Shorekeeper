@@ -3,6 +3,7 @@ import {
   maxDialogueCharacters, speechLength, speechText,
   type DialogueEvent, type DialogueUpdate, type RuntimeStatus,
 } from '../shared.js'
+import type { useReadout } from './readout.js'
 import { useVoiceInput } from './voice-input.js'
 
 type Attempt = { text: string; key: string }
@@ -37,7 +38,11 @@ function mergeEvents(current: DialogueEvent[], incoming: DialogueEvent[]) {
   return Array.from(byId.values()).sort((a, b) => a.scopeSeq - b.scopeSeq)
 }
 
-export function Dialogue({ status, visible }: { status?: RuntimeStatus; visible: boolean }) {
+export function Dialogue({ status, visible, readout }: {
+  status?: RuntimeStatus
+  visible: boolean
+  readout: ReturnType<typeof useReadout>
+}) {
   const [input, setInput] = useState('')
   const inputRevision = useRef(0)
   const voice = useVoiceInput(visible, inputRevision, transcript => {
@@ -170,7 +175,7 @@ export function Dialogue({ status, visible }: { status?: RuntimeStatus; visible:
     followLatest.current = true
     setFeedback({ status: 'submitting' })
     try {
-      const result = await window.workbench.submitDialogue(attempt.text, attempt.key)
+      const result = await readout.interruptUntil(() => window.workbench.submitDialogue(attempt.text, attempt.key))
       const submission = result.ok ? result.value : {
         status: retry ? 'unknown' : 'rejected', message: result.message,
       } as const
@@ -297,7 +302,8 @@ export function Dialogue({ status, visible }: { status?: RuntimeStatus; visible:
             : <button type="submit" id="chat-send" disabled={!canSend}>发送</button>}
           {voice.status?.state === 'recording'
             ? <button type="button" id="chat-record-stop" onClick={voice.end}>结束录音</button>
-            : <button type="button" className="secondary" id="chat-record" onClick={voice.start}
+            : <button type="button" className="secondary" id="chat-record"
+              onClick={event => void voice.start(event, () => readout.interruptUntil(window.workbench.voiceInput.begin))}
               disabled={submitting || !!retry || voice.status?.state === 'opening'}>开始录音</button>}
           {voice.status?.state === 'review' && <button
             type="button" className="secondary" id="chat-transcript-insert" onClick={voice.insertPending}
@@ -305,6 +311,12 @@ export function Dialogue({ status, visible }: { status?: RuntimeStatus; visible:
           {voice.status && ['opening', 'recording', 'transcribing', 'review'].includes(voice.status.state) && <button
             type="button" className="secondary" id="chat-record-cancel" onClick={voice.cancel}
           >{voice.status.state === 'opening' || voice.status.state === 'recording' ? '取消录音' : '取消转写'}</button>}
+          <button type="button" className="secondary" id="chat-readout-toggle"
+            aria-pressed={readout.enabled} disabled={readout.changing} onClick={() => void readout.toggle()}
+          >自动朗读</button>
+          {['synthesizing', 'starting', 'playing'].includes(readout.status.state) && <button
+            type="button" className="secondary" id="chat-readout-stop" onClick={() => void readout.stop()}
+          >停止朗读</button>}
           {job && <button
             type="button" className="secondary" id="chat-cancel" onClick={() => void cancel()}
             disabled={job.cancelRequested || job.status === 'cancelling'}
@@ -316,6 +328,9 @@ export function Dialogue({ status, visible }: { status?: RuntimeStatus; visible:
         {voice.status && <p id="chat-voice-status" data-state={voice.status.state}
           className={voice.status.state === 'error' ? 'error' : 'subtext'} role="status"
         >{voice.status.message}</p>}
+        <p id="chat-readout-status" data-state={readout.status.state}
+          className={readout.status.state === 'failed' ? 'error' : 'subtext'} role="status"
+        >{readout.status.message}</p>
         <p id="chat-status" className={errorState ? 'error' : 'subtext'}
           role="status" data-state={feedback?.status ?? inference}
         >

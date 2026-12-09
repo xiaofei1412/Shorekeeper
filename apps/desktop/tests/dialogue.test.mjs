@@ -19,11 +19,17 @@ function respond(response, status, data) {
 }
 
 function accepted(seq = 1) {
-  return { job_id: randomUUID(), event_id: randomUUID(), scope_seq: seq, scope_id: scope }
+  return {
+    job_id: randomUUID(), event_id: randomUUID(), scope_seq: seq, scope_id: scope,
+    response_id: randomUUID(), segment_id: randomUUID(),
+  }
 }
 
 function frame(job, seq, type, extra = {}) {
-  return { job_id: job.job_id, reply_to_event_id: job.event_id, scope_id: scope, seq, type, ...extra }
+  return {
+    job_id: job.job_id, reply_to_event_id: job.event_id, scope_id: scope,
+    response_id: job.response_id, segment_id: job.segment_id, seq, type, ...extra,
+  }
 }
 
 function send(socket, value) {
@@ -220,7 +226,10 @@ test('reconnects from the last frame, drops previous job and repeated fragments,
   const next = await client.submit('第二轮', randomUUID())
   const completed = waitFor('completed')
   await client.watch(next.jobId)
-  assert.equal((await completed).text, '文字')
+  const reply = await completed
+  assert.equal(reply.text, '文字')
+  assert.equal(reply.responseId, job.response_id)
+  assert.equal(reply.segmentId, job.segment_id)
   await closedSockets
 })
 

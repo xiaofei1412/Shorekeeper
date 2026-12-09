@@ -1,11 +1,12 @@
 import { createRoot } from 'react-dom/client'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import {
   componentNames, maxSpeechCharacters, speechLength, speechText,
   type Component, type ComponentState, type RuntimeStatus, type Speech, type Workbench,
 } from '../shared.js'
 import { AvatarPreview } from './avatar-preview.js'
 import { Dialogue } from './dialogue.js'
+import { useReadout } from './readout.js'
 import './style.css'
 
 declare global {
@@ -73,7 +74,12 @@ function StatusPanel({ status }: { status?: RuntimeStatus }) {
   )
 }
 
-function Playback({ data, onSpeaking }: { data: AudioData; onSpeaking: (speaking: boolean) => void }) {
+function Playback({ data, visible, onSpeaking }: {
+  data: AudioData
+  visible: boolean
+  onSpeaking: (speaking: boolean) => void
+}) {
+  const player = useRef<HTMLAudioElement>(null)
   const [url, setUrl] = useState('')
   const [playback, setPlayback] = useState('正在加载播放器')
   useEffect(() => {
@@ -86,15 +92,29 @@ function Playback({ data, onSpeaking }: { data: AudioData; onSpeaking: (speaking
       revoke()
     }
   }, [data])
+  useLayoutEffect(() => {
+    if (!visible) {
+      player.current?.pause()
+      onSpeaking(false)
+    }
+  }, [visible, onSpeaking])
 
   return <>
     {url && <audio
+      ref={player}
       controls
       controlsList="nodownload noremoteplayback"
       src={url}
       aria-label="生成的语音"
       onLoadedData={() => setPlayback('待播放')}
-      onPlaying={() => { onSpeaking(true); setPlayback('播放中') }}
+      onPlaying={event => {
+        if (!visible) {
+          event.currentTarget.pause()
+          return
+        }
+        onSpeaking(true)
+        setPlayback('播放中')
+      }}
       onPause={event => {
         onSpeaking(false)
         if (!event.currentTarget.ended) setPlayback('播放已暂停')
@@ -110,6 +130,7 @@ function Playback({ data, onSpeaking }: { data: AudioData; onSpeaking: (speaking
 
 function App() {
   const status = useRuntimeStatus()
+  const readout = useReadout()
   const [mode, setMode] = useState<'chat' | 'voice'>('chat')
   const [input, setInput] = useState('')
   const [message, setMessage] = useState('')
@@ -122,6 +143,11 @@ function App() {
   const count = speechLength(speechText(input))
   const tooLong = count > maxSpeechCharacters
   const tts = status?.connected ? status.components.tts : undefined
+
+  function selectMode(next: 'chat' | 'voice') {
+    readout.setChatVisible(next === 'chat')
+    setMode(next)
+  }
 
   async function generate(event: FormEvent) {
     event.preventDefault()
@@ -178,14 +204,14 @@ function App() {
       <div className="layout" data-mode={mode}>
         <div className="workflow">
           <nav className="work-mode" aria-label="工作台功能">
-            <button type="button" id="chat-tab" aria-pressed={mode === 'chat'} onClick={() => setMode('chat')}>
+            <button type="button" id="chat-tab" aria-pressed={mode === 'chat'} onClick={() => selectMode('chat')}>
               文字聊天
             </button>
-            <button type="button" id="voice-tab" aria-pressed={mode === 'voice'} onClick={() => setMode('voice')}>
+            <button type="button" id="voice-tab" aria-pressed={mode === 'voice'} onClick={() => selectMode('voice')}>
               语音试听
             </button>
           </nav>
-          <div hidden={mode !== 'chat'}><Dialogue status={status} visible={mode === 'chat'} /></div>
+          <div hidden={mode !== 'chat'}><Dialogue status={status} visible={mode === 'chat'} readout={readout} /></div>
           <div className="workflow voice-workflow" hidden={mode !== 'voice'}>
             <form className="card compose" onSubmit={generate}>
               <div className="field-heading">
@@ -215,13 +241,13 @@ function App() {
                 </button>
               </div>
               {audio
-                ? <Playback key={audio.assetId} data={audio} onSpeaking={setSpeaking} />
+                ? <Playback key={audio.assetId} data={audio} visible={mode === 'voice'} onSpeaking={setSpeaking} />
                 : <p className="empty">暂无可播放音频</p>}
               {saveMessage && <p role="status" className="subtext">{saveMessage}</p>}
             </section>
           </div>
         </div>
-        <AvatarPreview speaking={speaking} />
+        <AvatarPreview speaking={mode === 'chat' ? readout.speaking : speaking} />
         <StatusPanel status={status} />
       </div>
     </main>

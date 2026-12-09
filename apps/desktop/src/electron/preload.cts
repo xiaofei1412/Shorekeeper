@@ -1,4 +1,4 @@
-import type { DialogueUpdate, Workbench } from '../shared.js'
+import type { DialogueUpdate, ReadoutUpdate, Workbench } from '../shared.js'
 
 const { contextBridge, ipcRenderer } = require('electron') as typeof import('electron')
 
@@ -11,6 +11,16 @@ window.addEventListener('click', event => {
 
 // This preload runs in Electron's sandbox, where local runtime imports are unavailable.
 const workbench: Workbench = {
+  readout: {
+    setEnabled: enabled => ipcRenderer.invoke('workbench:readout-enabled', enabled),
+    stop: () => ipcRenderer.invoke('workbench:readout-stop'),
+    onUpdate: listener => {
+      const channel = 'workbench:readout-update'
+      const receive = (_event: Electron.IpcRendererEvent, update: ReadoutUpdate) => listener(update)
+      ipcRenderer.on(channel, receive)
+      return () => { ipcRenderer.off(channel, receive) }
+    },
+  },
   voiceInput: {
     begin: async () => {
       if (!recordClick || recordClick.eventPhase === Event.NONE || !navigator.userActivation.isActive) {

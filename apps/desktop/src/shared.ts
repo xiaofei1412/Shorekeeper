@@ -56,6 +56,23 @@ export const voiceInputChannels = {
 export const maxDialogueCharacters = 65_536
 export const dialogueUpdateChannel = 'workbench:dialogue-update'
 
+export type ReadoutUpdate =
+  | { state: 'synthesizing'; playbackId: string }
+  | { state: 'audio'; playbackId: string; bytes: Uint8Array<ArrayBuffer> }
+  | { state: 'failed' | 'stopped'; message: string }
+
+export interface Readout {
+  setEnabled(enabled: boolean): Promise<Result<void>>
+  stop(): Promise<Result<void>>
+  onUpdate(listener: (update: ReadoutUpdate) => void): () => void
+}
+
+export const readoutChannels = {
+  setEnabled: 'workbench:readout-enabled',
+  stop: 'workbench:readout-stop',
+  update: 'workbench:readout-update',
+} as const
+
 export type DialogueEvent = {
   eventId: string
   scopeSeq: number
@@ -76,11 +93,14 @@ export type DialogueUpdate = {
   text: string
   replyEventId?: string
   replyScopeSeq?: number
+  responseId?: string
+  segmentId?: string
   message?: string
 }
 
 export interface Workbench {
   voiceInput: VoiceInput
+  readout: Readout
   getRuntimeStatus(): Promise<Result<RuntimeStatus>>
   generateSpeech(text: string): Promise<Result<Speech>>
   readAudio(assetId: string): Promise<Result<Uint8Array<ArrayBuffer>>>
@@ -92,7 +112,7 @@ export interface Workbench {
   onDialogueUpdate(listener: (update: DialogueUpdate) => void): () => void
 }
 
-export const channels: Record<Exclude<keyof Workbench, 'onDialogueUpdate' | 'voiceInput'>, string> = {
+export const channels: Record<Exclude<keyof Workbench, 'onDialogueUpdate' | 'voiceInput' | 'readout'>, string> = {
   getRuntimeStatus: 'workbench:status',
   generateSpeech: 'workbench:speech',
   readAudio: 'workbench:audio',
